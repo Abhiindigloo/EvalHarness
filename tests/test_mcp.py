@@ -231,6 +231,10 @@ class McpProtocolTest(unittest.TestCase):
             self.assertFalse(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.0})["isError"])
             self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.5})["isError"])
             self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": True})["isError"])
+            # A whole-valued repeats is normalised, so the generated config validates and runs in the CLI.
+            rep = result_json(c.call("modelfinder_create_eval_config", {"candidates": [cand], "examples": [ex], "repeats": 2.0}))
+            self.assertTrue(rep["valid"], rep.get("error"))
+            self.assertEqual((rep["config"]["repeats"], type(rep["config"]["repeats"])), (2, int))
             c.send(b"this is not json")
             self.assertEqual(c.recv()["error"]["code"], -32700)
             c.send({"jsonrpc": "1.0", "id": 99, "method": "ping"})

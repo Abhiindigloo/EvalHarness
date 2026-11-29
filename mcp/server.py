@@ -309,7 +309,7 @@ def t_create_eval_config(args: Dict[str, Any]) -> Dict[str, Any]:
         "task": args.get("task", "") if isinstance(args.get("task"), str) else "",
         "settings": {"max_output_tokens": 1024, "timeout_s": 60, **settings},
         "pass_threshold": args.get("pass_threshold", 0.9),
-        "repeats": args.get("repeats", 1),
+        "repeats": _num(args, "repeats", integer=True, default=1),
         "candidates": candidates,
         "examples": [{k: v for k, v in ex.items() if k in ("id", "input", "checks")} if isinstance(ex, dict) else ex
                      for ex in examples],
