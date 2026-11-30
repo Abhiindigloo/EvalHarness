@@ -353,6 +353,13 @@ class McpProtocolTest(unittest.TestCase):
                 "candidates": [cand], "examples": [{"input": "x", "tags": ["a", "b"] * 4 + ["a"],
                                                     "checks": [{"type": "contains", "value": "x"}]}]}))
             self.assertTrue(dup["valid"], dup.get("error"))
+            ruled = result_json(c.call("modelfinder_create_eval_config", {
+                "candidates": [cand], "examples": tagged["config"]["examples"],
+                "eligibility": {"min_tag_pass_rate": {"billing": 0.9}, "require": ["cost"]}}))
+            self.assertTrue(ruled["valid"], ruled.get("error"))
+            self.assertEqual(ruled["config"]["eligibility"]["require"], ["cost"])
+            bad_rules = dict(ruled["config"], eligibility={"min_pass_rate": "high"})
+            self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_rules}))["valid"])
             bad_tags = dict(tagged["config"], examples=[dict(tagged["config"]["examples"][0], tags=["Billing"])])
             self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_tags}))["valid"])
 
@@ -366,6 +373,20 @@ class McpProtocolTest(unittest.TestCase):
                              ["small", "big"])
             self.assertEqual(result_json(c.call("modelfinder_generate_routing", {"results": v2}))["chain"],
                              ["small", "big"])
+            # Eligibility rules passed to the tools: a latency limit drops 'big' (p95 200 ms) from ranking and routing.
+            fast = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                         "eligibility": {"min_pass_rate": 0.8, "max_p95_ms": 150}}))
+            self.assertEqual({r["id"]: r["eligibility"] for r in fast["ranked"]},
+                             {"small": "ineligible", "big": "ineligible", "mid": "ineligible"})
+            self.assertIsNone(fast["recommendation"]["cheapest_passing"])
+            self.assertEqual(fast["eligibility_rules"], {"min_pass_rate": 0.8, "max_p95_ms": 150.0})
+            relaxed = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                            "eligibility": {"min_pass_rate": 0.9}}))
+            self.assertEqual(relaxed["recommendation"]["cheapest_passing"], "big")
+            self.assertEqual(result_json(c.call("modelfinder_generate_routing", {
+                "results": sample_results(), "eligibility": {"min_pass_rate": 0.9}}))["chain"], ["big"])
+            self.assertTrue(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                     "eligibility": {"min_pass_rate": 2}})["isError"])
             unknown = c.call("modelfinder_rank_eval_results", {"results": dict(v2, schema="model-finder-eval/9")})
             self.assertTrue(unknown["isError"])
 

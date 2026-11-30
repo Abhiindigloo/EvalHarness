@@ -9,6 +9,12 @@ Step 1 of 1.4.0: results schema v2.
 - **Coverage and evidence per model**: unique examples vs configured repeats vs completed attempts, errored attempts (counted as failures), missing cost/usage/latency, a pass / fail / mixed / no-data status per example, the example pass rate, and the same per tag. `summary.md` gains a "Coverage and evidence" section and a by-tag table. Cost per pass stays attempt-based and is now labelled so.
 - **Compatibility**: ranking and routing accept both version 1 and version 2 results files; ranking, the recommendation and routing are unchanged.
 
+Step 2 of 1.4.0: shared eligibility evaluator.
+
+- **Eligibility rules** (`eligibility` in the eval config): minimum attempt and example pass rates, per-tag example pass rates, p95 and median latency limits, and required evidence (`cost`, `usage`, `latency`, `complete`). Without rules, eligibility is the existing `pass_threshold`, so results are unchanged.
+- **Three outcomes with reasons**: each model is `eligible`, `ineligible` (a known rule failure) or `unknown` (evidence missing, never counted as a pass), with one reason per rule. Missing attempts are handled by checking a rate's best and worst possible values.
+- **One evaluator everywhere**: the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` and `make_routing.py` use it. Both tools take an optional `eligibility` argument, and `make_routing.py --eligibility rules.json` re-applies different rules to an existing run. `summary.md` gets an Eligibility section, and the ranking shows eligibility and its open rules.
+
 ## 1.3.7 (2026-11-04)
 
 Prompt-injection labels, sponsorship links, and a CI fix.

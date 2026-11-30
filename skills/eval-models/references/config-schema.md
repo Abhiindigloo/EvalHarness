@@ -9,7 +9,8 @@ A JSON object. Unknown top-level fields are ignored.
 | `settings.timeout_s` | no | 1–600, default 60. |
 | `settings.temperature` | no | 0–2. Omit for models that reject it (some reasoning models do). |
 | `settings.system` | no | System prompt, up to 50,000 chars. |
-| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. |
+| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. Used as the eligibility rule when `eligibility` is not set. |
+| `eligibility` | no | Rules a model must meet to be recommended or routed to; see [Eligibility](#eligibility). Default: `{"min_pass_rate": pass_threshold}`. |
 | `repeats` | no | 1–10, default 1. Use 3+ for noisy tasks. |
 | `candidates` | yes | 1–10 objects, below. |
 | `examples` | yes | 1–500 objects, below. |
@@ -85,3 +86,20 @@ Version 1 results files (`model-finder-eval/1`) still load in the ranking and ro
 | `by_tag` | Per tag, plus `untagged`: the status counts and example pass rate, and the attempt-level fields above (scheduled, completed, incomplete and errored attempts, missing measurements). An example with several tags counts in each group, so groups can overlap; overall figures always come from unique examples. |
 
 `pass_rate` and `cost_per_pass_usd` are unchanged and attempt-based (`cost_per_pass_basis: "passing attempts"`).
+
+## Eligibility
+
+One evaluator decides which models qualify, for the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` / `make_routing.py`, and (later) the CI gate. Rules (all optional, at least one):
+
+| Rule | Meaning |
+|---|---|
+| `min_pass_rate` | Attempt pass rate (passing attempts ÷ attempts), 0–1. |
+| `min_example_pass_rate` | Example pass rate (examples where every attempt passed ÷ unique examples), 0–1. |
+| `min_tag_pass_rate` | `{tag: 0–1}`: example pass rate within each tag (`untagged` allowed). |
+| `max_p95_ms`, `max_median_ms` | Latency limits in milliseconds. |
+| `require` | Evidence that must be present: any of `cost`, `usage`, `latency`, `complete` (every scheduled attempt finished). |
+
+Each model gets `eligibility: {status, reasons}` in `summary[]`, with one reason per rule (`pass`, `fail` or `unknown`, plus a detail). Precedence: any known rule failure → `ineligible`; otherwise any missing evidence → `unknown`; otherwise `eligible`. Missing evidence is never counted as a pass: when attempts are missing, a rate is checked against its best and worst possible values, and only a result that holds either way is a pass or a fail. An example counts as passing for sure only when all its configured repeats completed and passed.
+
+The rules used are stored as `eligibility_rules` in `results.json`. Both MCP tools and `make_routing.py --eligibility rules.json` can re-apply different rules to existing results. Version 1 results files fall back to `pass_threshold`; rules that need per-example evidence come out `unknown` when the file has no records.
+
