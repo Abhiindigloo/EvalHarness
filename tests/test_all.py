@@ -461,6 +461,17 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(self.verdict({"min_pass_rate": 0.9}, row=row, evidence=ev)["status"], "unknown")
         self.assertEqual(self.verdict({"min_pass_rate": 0.8}, row=row, evidence=ev)["status"], "eligible")
         self.assertEqual(self.verdict({"require": ["complete"]}, evidence=ev)["status"], "unknown")
+        # Latency limits wait for every scheduled attempt: a 10 ms p95 from 1 of 2 repeats proves nothing yet.
+        self.assertEqual(self.verdict({"max_p95_ms": 500}, row=self.row(p95_latency_ms=10.0), evidence=ev)["status"],
+                         "unknown")
+
+    def test_all_errored_attempts_do_not_satisfy_usage(self):
+        ev = dict(self.evidence({"a": "fail", "b": "fail", "c": "fail"}, {"a": 2, "b": 2, "c": 2}),
+                  completed_attempts=6, errored_attempts=6)
+        self.assertEqual(self.verdict({"require": ["usage"]}, evidence=ev)["status"], "unknown")
+        ok = dict(self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 2}),
+                  completed_attempts=6, errored_attempts=0)
+        self.assertEqual(self.verdict({"require": ["usage"]}, evidence=ok)["status"], "eligible")
 
     def test_tag_rules_use_example_pass_rate(self):
         ev = self.evidence({"a": "pass", "b": "mixed", "c": "pass"}, {"a": 2, "b": 2, "c": 2})
@@ -474,6 +485,13 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(core.apply_eligibility(results)["m"]["status"], "eligible")
         tagged = core.apply_eligibility(results, core.validate_eligibility({"min_example_pass_rate": 0.5}))
         self.assertEqual(tagged["m"]["status"], "unknown")
+        # v1 records without configured repeats: completeness cannot be established, so "complete" is unknown.
+        with_records = dict(results, records=[{"candidate": "m", "example": "e1", "passed": True, "error": None,
+                                               "cost_usd": 0.1, "latency_ms": 5.0, "uncached_input_tokens": 1,
+                                               "output_tokens": 1}])
+        complete = core.apply_eligibility(with_records, core.validate_eligibility({"require": ["complete"]}))["m"]
+        self.assertEqual(complete["status"], "unknown")
+        self.assertIn("configured repeats unknown", complete["reasons"][0]["detail"])
 
 
 class RankingTest(unittest.TestCase):

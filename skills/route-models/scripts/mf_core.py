@@ -537,8 +537,11 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         if key not in rules:
             continue
         value = row.get(field)
-        if value is None or missing.get("latency"):
-            gap = f"{missing['latency']} attempts have no latency" if missing.get("latency") else "no latency measured"
+        unfinished = (evidence or {}).get("incomplete_attempts") or 0
+        if value is None or missing.get("latency") or unfinished:
+            # A percentile can move either way when more attempts arrive, so no verdict until all are in.
+            gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
+                   else f"{unfinished} scheduled attempts not completed" if unfinished else "no latency measured")
             reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
         else:
             ok = value <= rules[key]
@@ -551,13 +554,20 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         elif evidence is None:
             ok, gap = False, "no per-attempt evidence in these results"
         elif kind == "usage":
-            ok, gap = not missing.get("usage"), f"{missing.get('usage')} attempts have no token usage"
+            measured = (evidence.get("completed_attempts") or 0) - (evidence.get("errored_attempts") or 0)
+            ok = measured > 0 and not missing.get("usage")
+            gap = (f"{missing.get('usage')} attempts have no token usage" if missing.get("usage")
+                   else "no successful attempt reported token usage")
         elif kind == "latency":
             ok = not missing.get("latency") and row.get("median_latency_ms") is not None
             gap = "latency missing on some or all attempts"
         else:  # complete
-            ok = not evidence.get("incomplete_attempts") and not (evidence.get("statuses") or {}).get("no_data")
-            gap = f"{evidence.get('incomplete_attempts') or 0} scheduled attempts not completed"
+            incomplete = evidence.get("incomplete_attempts")
+            ok = (evidence.get("scheduled_attempts") is not None and incomplete == 0
+                  and not (evidence.get("statuses") or {}).get("no_data"))
+            gap = (f"{incomplete} scheduled attempts not completed" if incomplete
+                   else "configured repeats unknown, so completeness cannot be checked" if incomplete is None
+                   else "some examples have no completed attempts")
         reasons.append({"rule": rule, "outcome": "pass" if ok else "unknown",
                         "detail": "present" if ok else gap})
     outcomes = {r["outcome"] for r in reasons}
