@@ -272,7 +272,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual((report["schema_version"], report["unique_examples"], report["configured_repeats"]), (2, 2, 1))
             self.assertEqual(report["tags"], ["easy", "extraction"])
             self.assertEqual(report["fingerprints"], "2 of 2 examples")
-            self.assertTrue(any("Only 2 unique examples" in n for n in report["notes"]))
+            self.assertFalse(any("smoke test" in n for n in report["notes"]))  # counts shown, no size cutoff
             by_id = {c["id"]: c for c in report["candidates"]}
             self.assertEqual(by_id["cheap"]["by_tag"]["extraction"]["example_pass_rate"], 0.5)
             self.assertEqual(by_id["claude"]["evidence_gaps"], "missing cost on 2 attempts")
@@ -282,6 +282,14 @@ class EndToEndTest(unittest.TestCase):
                              ["eligibility"]["status"], "unknown")
             with self.assertRaises(core.ConfigError):
                 core.evidence_report(results, None, ["missing-id"])
+            # All-untagged run: the "untagged" group survives in the report (and its markdown).
+            plain = dict(results, examples=[dict(e, tags=[]) for e in results["examples"]],
+                         summary=[dict(r, evidence=core.example_evidence(results["records"], r["id"],
+                                                                         [{"id": "easy", "tags": []}, {"id": "hard", "tags": []}], 1))
+                                  for r in results["summary"]])
+            plain_report = core.evidence_report(plain)
+            self.assertEqual((plain_report["tags"], plain_report["untagged_examples"]), ([], 2))
+            self.assertEqual(plain_report["candidates"][0]["by_tag"]["untagged"]["unique_examples"], 2)
 
             # Version 1 files still load: routing from a v1-labelled copy gives the same chain.
             v1 = dict(results, schema="model-finder-eval/1")

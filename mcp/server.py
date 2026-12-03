@@ -522,7 +522,8 @@ def md_check(r: Dict[str, Any]) -> str:
 
 def md_evidence(r: Dict[str, Any]) -> str:
     tags = ", ".join(r["tags"]) or "none"
-    out = [f"**Evidence:** {r['unique_examples']} unique examples, repeats "
+    count = r["unique_examples"] if r["unique_examples"] is not None else "unknown number of"
+    out = [f"**Evidence:** {count} unique examples, repeats "
            f"{r['configured_repeats'] if r['configured_repeats'] is not None else 'unknown'}, tags: {tags}, "
            f"fingerprints: {r['fingerprints']} (results schema v{r['schema_version']})."]
     out += [f"- {n}" for n in r["notes"]]
@@ -533,7 +534,7 @@ def md_evidence(r: Dict[str, Any]) -> str:
     open_rules = [(c["id"], x) for c in r["candidates"] for x in c["eligibility"]["reasons"] if x["outcome"] != "pass"]
     if open_rules:
         out += ["", "Rules not passed:"] + [f"- {cid}: {x['rule']} {x['outcome']} ({x['detail']})" for cid, x in open_rules]
-    if r["tags"]:
+    if r["tags"] or r["untagged_examples"]:
         names = [c["id"] for c in r["candidates"]]
         groups = r["tags"] + (["untagged"] if r["untagged_examples"] else [])
         out += ["", "| Tag | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
@@ -750,7 +751,7 @@ TOOLS: List[Dict[str, Any]] = [
                                             "description": "Optional candidate ids to report on; default all."}},
                             ["results"]),
      "outputSchema": _out(["schema_version", "unique_examples", "tags", "eligibility_rules", "notes", "candidates"],
-                          schema_version=_INT, unique_examples=_INT, tags={"type": "array"},
+                          schema_version=_INT, unique_examples={"type": ["integer", "null"]}, tags={"type": "array"},
                           eligibility_rules={"type": "object"}, notes={"type": "array"}, candidates={"type": "array"})},
     {"name": "modelfinder_rank_eval_results", "title": "Rank eval results", "handler": t_rank_eval_results,
      "render": md_rank,

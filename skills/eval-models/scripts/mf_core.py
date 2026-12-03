@@ -675,8 +675,6 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
                       "runs is not possible and tag rules come out unknown.")
     if not results.get("records"):
         notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
-    if examples and len(examples) < 10:
-        notes.append(f"Only {len(examples)} unique examples: a smoke test, not strong evidence of fit.")
     candidates = []
     for row in rows:
         ev = results_evidence(results, row["id"])
@@ -692,15 +690,16 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
             entry.update({k: ev.get(k) for k in ("unique_examples", "configured_repeats", "scheduled_attempts",
                                                   "completed_attempts", "incomplete_attempts", "errored_attempts",
                                                   "missing_measurements", "statuses")})
-            entry["by_tag"] = ev.get("by_tag") if tags else {}
+            entry["by_tag"] = ev.get("by_tag") or {}
         candidates.append(entry)
     return {
         "schema_version": version,
-        "unique_examples": len(examples),
+        # None when the file lists no examples and has no records to count them from (unknown, not zero).
+        "unique_examples": len(examples) if examples else None,
         "configured_repeats": results.get("repeats"),
         "tags": tags,
-        "untagged_examples": sum(1 for ex in examples if not ex["tags"]),
-        "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "none",
+        "untagged_examples": sum(1 for ex in examples if not ex["tags"]) if examples else None,
+        "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "unknown",
         "eligibility_rules": rules_used if rules_used is not None else {},
         "notes": notes + ([] if rules_used is not None else
                           ["No eligibility rules or pass threshold in this file: verdicts use each model's recorded "
