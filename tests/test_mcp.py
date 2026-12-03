@@ -41,7 +41,8 @@ routemod = _load("make_routing", SKILLS / "route-models/scripts/make_routing.py"
 FAKE_SECRET = "sk-ant-" + "Z" * 30
 EXPECTED_TOOLS = {"modelfinder_" + n for n in (
     "audit_models", "draft_eval_examples", "create_eval_config", "validate_eval_config", "check_output",
-    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data")}
+    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data",
+    "evidence_report")}
 
 
 def make_repo(base: Path) -> Path:
@@ -387,6 +388,27 @@ class McpProtocolTest(unittest.TestCase):
                 "results": sample_results(), "eligibility": {"min_pass_rate": 0.9}}))["chain"], ["big"])
             self.assertTrue(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
                                                                      "eligibility": {"min_pass_rate": 2}})["isError"])
+            # Evidence report: works on a summary-only v1 file, says what is unknown, agrees with ranking.
+            rep = result_json(c.call("modelfinder_evidence_report", {"results": sample_results()}))
+            # Summary-only v1: 10 calls but no example records, so the example count is unknown, not zero.
+            self.assertEqual((rep["schema_version"], rep["unique_examples"], rep["tags"], rep["fingerprints"]),
+                             (1, None, [], "unknown"))
+            self.assertTrue(any("No per-call records" in n for n in rep["notes"]))
+            self.assertEqual({x["id"]: x["eligibility"]["status"] for x in rep["candidates"]},
+                             {r["id"]: r["eligibility"] for r in ranked["ranked"]})
+            self.assertEqual(rep["candidates"][0]["evidence_summary"], "no per-example evidence in these results")
+            self.assertEqual((rep["eligibility_rules"], ranked["eligibility_rules"]), ({}, {}))
+            strict = result_json(c.call("modelfinder_evidence_report", {
+                "results": sample_results(), "candidates": ["small"], "eligibility": {"min_example_pass_rate": 0.5}}))
+            self.assertEqual([x["id"] for x in strict["candidates"]], ["small"])
+            self.assertEqual(strict["candidates"][0]["eligibility"]["status"], "unknown")
+            self.assertTrue(c.call("modelfinder_evidence_report", {"results": sample_results(),
+                                                                   "candidates": ["nope"]})["isError"])
+            md = c.call("modelfinder_evidence_report", {"results": sample_results()})["content"][0]["text"]
+            self.assertIn("| Model | Eligible | Attempt pass rate |", md)
+            self.assertIn("unknown number of unique examples", md)
+            self.assertNotIn("0 unique examples", md)
+            self.assertIn("evidence_summary", json.dumps(ranked["ranked"][0]))
             unknown = c.call("modelfinder_rank_eval_results", {"results": dict(v2, schema="model-finder-eval/9")})
             self.assertTrue(unknown["isError"])
 

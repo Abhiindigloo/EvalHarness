@@ -240,23 +240,10 @@ def evidence_lines(rows: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[str]
     """The 'Coverage and evidence' section of summary.md."""
     lines = ["", "## Coverage and evidence", ""]
     for r in rows:
-        ev = r["evidence"]
-        st = ev["statuses"]
-        parts = [f"{_plural(ev['unique_examples'], 'unique example')}, "
-                 f"{_plural(ev['configured_repeats'], 'configured repeat')}, "
-                 f"{_plural(ev['completed_attempts'], 'completed attempt')}"]
-        if ev["incomplete_attempts"]:
-            parts.append(f"{ev['incomplete_attempts']} scheduled attempts not completed")
-        lines.append(f"- **{r['id']}**: {'; '.join(parts)}. Examples: {st['pass']} pass, {st['mixed']} mixed, "
-                     f"{st['fail']} fail, {st['no_data']} no data.")
-        missing = {k: v for k, v in ev["missing_measurements"].items() if v}
-        extras = []
-        if ev["errored_attempts"]:
-            extras.append(f"{_plural(ev['errored_attempts'], 'errored attempt')} (counted as failures)")
-        if missing:
-            extras.append("missing " + ", ".join(f"{k} on {_plural(v, 'attempt')}" for k, v in missing.items()))
-        if extras:
-            lines.append(f"  - {'; '.join(extras)}.")
+        text = core.describe_evidence(r["evidence"])
+        lines.append(f"- **{r['id']}**: {text['summary']}.")
+        if text["gaps"]:
+            lines.append(f"  - {text['gaps']}.")
     lines += ["", "Example pass rate = examples where every completed attempt passed ÷ unique examples. "
                   "Cost per passing attempt is attempt-based."]
     tags = sorted({t for ex in cfg["examples"] for t in ex["tags"]})

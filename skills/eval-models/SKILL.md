@@ -32,7 +32,7 @@ Turn a model recommendation into evidence. The script sends identical prompts to
    `python3 scripts/eval_models.py config.json --out model-eval-results`
    Use `--no-outputs` if the replies themselves are sensitive.
 
-8. **Report from summary.md** (or call `modelfinder_rank_eval_results` with results.json). Lead with the cheapest candidate meeting the threshold, then the table, then the coverage and evidence counts (unique examples, repeats, completed attempts; mixed and no-data examples), then caveats (sample size, checks that cannot judge quality, unknown costs, truncated outputs). Quote measured numbers only from results.json or summary.md.
+8. **Report from summary.md** (or call `modelfinder_rank_eval_results` with results.json; when the user asks how solid a result is, call `modelfinder_evidence_report`). Lead with the cheapest eligible candidate, then the table, then the coverage and evidence counts (unique examples, repeats, completed attempts; mixed and no-data examples), then caveats (sample size, checks that cannot judge quality, unknown costs, truncated outputs). Quote measured numbers only from results.json or summary.md.
 
 9. **Offer route-models** to build a cheapest-first routing setup from results.json.
 
@@ -48,4 +48,4 @@ If the host cannot execute code or reach the network, give the user the finished
 - Cost uses the configured prices and reported token usage, including cached and reasoning tokens where the provider reports them. Batch discounts, tiered pricing, and taxes are not modeled; mention them when relevant.
 - The script never changes any default model, deploys anything, or uploads results.
 - `results.json` and `summary.md` record what personal data was detected and allowed (categories and counts only, never values). See DATA-PROTECTION.md at the repository root.
-- The MCP tools (`modelfinder_draft_eval_examples`, `modelfinder_create_eval_config`, `modelfinder_validate_eval_config`, `modelfinder_check_output`, `modelfinder_rank_eval_results`) never call providers, read keys, or write files. Only `eval_models.py` calls providers, and only when the user runs it.
+- The MCP tools (`modelfinder_draft_eval_examples`, `modelfinder_create_eval_config`, `modelfinder_validate_eval_config`, `modelfinder_check_output`, `modelfinder_rank_eval_results`, `modelfinder_evidence_report`) never call providers, read keys, or write files. Only `eval_models.py` calls providers, and only when the user runs it.
