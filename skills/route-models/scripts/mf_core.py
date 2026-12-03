@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 PROVIDERS = ("anthropic", "openai", "gemini", "openai_compatible")
 DEFAULT_BASE_URLS = {
@@ -396,8 +396,218 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
         **summarise(list(outcomes)),
         "configured_repeats": repeats,
         "per_example": per_example,
+        "attempts_per_example": {eid: len(v) for eid, v in outcomes.items()},
         "by_tag": {tag: summarise(ids) for tag, ids in sorted(groups.items())},
     }
+
+
+def results_evidence(results: Dict[str, Any], candidate_id: str) -> Optional[Dict[str, Any]]:
+    """Evidence for one candidate: the stored v2 evidence, or rebuilt from v1 records; None if the
+    file has neither (e.g. a summary-only file)."""
+    row = next((r for r in results.get("summary") or [] if isinstance(r, dict) and r.get("id") == candidate_id), {})
+    if isinstance(row.get("evidence"), dict) and "attempts_per_example" in row["evidence"]:
+        return row["evidence"]
+    records = [r for r in results.get("records") or [] if isinstance(r, dict)]
+    if not records:
+        return None
+    repeats = results.get("repeats")
+    return example_evidence(records, candidate_id, results_examples(results),
+                            repeats if isinstance(repeats, int) and not isinstance(repeats, bool) else None)
+
+
+# --------------------------------------------------------------------------
+# Eligibility: one evaluator for ranking, routing and CI
+# --------------------------------------------------------------------------
+ELIGIBILITY_RATE_RULES = ("min_pass_rate", "min_example_pass_rate")
+ELIGIBILITY_LATENCY_RULES = ("max_p95_ms", "max_median_ms")
+REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
+ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
+
+
+def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]:
+    """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
+    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
+    if not isinstance(raw, dict) or not raw:
+        raise ConfigError(f"{where} must be a non-empty object of rules.")
+    allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require"}
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ConfigError(f"{where}: unknown rule(s) {unknown}. Allowed: {', '.join(sorted(allowed))}.")
+    rules: Dict[str, Any] = {}
+    for key in ELIGIBILITY_RATE_RULES:
+        if key in raw:
+            rules[key] = number_in_range(raw[key], f"{where}.{key}", 0.0, 1.0)
+    for key in ELIGIBILITY_LATENCY_RULES:
+        if key in raw:
+            rules[key] = number_in_range(raw[key], f"{where}.{key}", 0.001, 3_600_000.0)
+    if "min_tag_pass_rate" in raw:
+        tags = raw["min_tag_pass_rate"]
+        if not isinstance(tags, dict) or not tags or len(tags) > 50:
+            raise ConfigError(f"{where}.min_tag_pass_rate must map 1-50 tags to a rate between 0 and 1.")
+        out = {}
+        for tag, rate in tags.items():
+            if not isinstance(tag, str) or not (tag == UNTAGGED or TAG_RE.fullmatch(tag)):
+                raise ConfigError(f"{where}.min_tag_pass_rate: {tag!r} is not a valid tag.")
+            out[tag] = number_in_range(rate, f"{where}.min_tag_pass_rate.{tag}", 0.0, 1.0)
+        rules["min_tag_pass_rate"] = dict(sorted(out.items()))
+    if "require" in raw:
+        req = raw["require"]
+        if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
+            raise ConfigError(f"{where}.require must list any of: {', '.join(REQUIRE_KINDS)}.")
+        rules["require"] = sorted(set(req))
+    return rules
+
+
+def default_eligibility(pass_threshold: Any) -> Dict[str, Any]:
+    """Rules equivalent to the classic pass_threshold (attempt pass rate)."""
+    threshold = pass_threshold if isinstance(pass_threshold, (int, float)) and not isinstance(pass_threshold, bool) else 1.0
+    return {"min_pass_rate": float(threshold)}
+
+
+def _fmt_pct(value: float) -> str:
+    return f"{value:.0%}" if abs(value * 100 - round(value * 100)) < 1e-9 else f"{value:.1%}"
+
+
+def _rate_check(rule: str, minimum: float, low: Optional[float], high: Optional[float], measured: str) -> Dict[str, str]:
+    """Compare a rate to a minimum when part of the evidence may be missing: [low, high] bounds the
+    rate the complete evidence could have. Below the minimum even at best = fail; at or above it even
+    at worst = pass; otherwise the missing evidence decides = unknown."""
+    if low is None or high is None:
+        return {"rule": rule, "outcome": "unknown", "detail": f"no evidence for {measured}"}
+    need = f"needs {_fmt_pct(minimum)}"
+    if high < minimum:
+        return {"rule": rule, "outcome": "fail", "detail": f"{measured} {_fmt_pct(high)}, {need}"}
+    if low >= minimum:
+        return {"rule": rule, "outcome": "pass", "detail": f"{measured} {_fmt_pct(low)}, {need}"}
+    return {"rule": rule, "outcome": "unknown",
+            "detail": f"{measured} between {_fmt_pct(low)} and {_fmt_pct(high)} depending on missing attempts, {need}"}
+
+
+def _example_rate_bounds(ids: List[str], evidence: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
+    """Bounds on the example pass rate for a set of example ids. An example counts as passing for sure only
+    when every configured repeat completed and passed; one with missing repeats could still pass or fail."""
+    if not ids:
+        return None, None
+    statuses = evidence.get("per_example") or {}
+    attempts = evidence.get("attempts_per_example") or {}
+    repeats = evidence.get("configured_repeats")
+    sure = maybe = 0
+    for eid in ids:
+        status, done = statuses.get(eid, "no_data"), attempts.get(eid, 0)
+        complete = repeats is not None and done >= repeats
+        if status == "pass":
+            sure += complete
+            maybe += 1
+        elif status == "no_data":
+            maybe += 1
+    return sure / len(ids), maybe / len(ids)
+
+
+def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: Optional[Dict[str, Any]],
+                         examples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Apply validated rules to one candidate's summary row and evidence.
+
+    Precedence: any known threshold failure -> "ineligible"; otherwise any missing required evidence ->
+    "unknown"; otherwise "eligible". Every rule's outcome is returned in `reasons`. Missing evidence is
+    never an automatic pass."""
+    reasons: List[Dict[str, str]] = []
+    if "min_pass_rate" in rules:
+        passed, rate = row.get("passed"), row.get("pass_rate")
+        scheduled = evidence.get("scheduled_attempts") if evidence else None
+        incomplete = (evidence.get("incomplete_attempts") or 0) if evidence else 0
+        if scheduled and incomplete > 0 and isinstance(passed, int):
+            low, high = passed / scheduled, (passed + incomplete) / scheduled
+        else:
+            low = high = rate if isinstance(rate, (int, float)) else None
+        reasons.append(_rate_check("min_pass_rate", rules["min_pass_rate"], low, high, "attempt pass rate"))
+    if "min_example_pass_rate" in rules:
+        low, high = _example_rate_bounds([ex["id"] for ex in examples], evidence) if evidence else (None, None)
+        reasons.append(_rate_check("min_example_pass_rate", rules["min_example_pass_rate"], low, high,
+                                   "example pass rate"))
+    for tag, minimum in (rules.get("min_tag_pass_rate") or {}).items():
+        ids = [ex["id"] for ex in examples if tag in (ex.get("tags") or [UNTAGGED])]
+        rule = f"min_tag_pass_rate.{tag}"
+        if not ids:
+            reasons.append({"rule": rule, "outcome": "unknown", "detail": f"no examples tagged {tag!r} in these results"})
+            continue
+        low, high = _example_rate_bounds(ids, evidence) if evidence else (None, None)
+        reasons.append(_rate_check(rule, minimum, low, high, f"{tag!r} example pass rate"))
+    missing = (evidence or {}).get("missing_measurements") or {}
+    for key, field in (("max_p95_ms", "p95_latency_ms"), ("max_median_ms", "median_latency_ms")):
+        if key not in rules:
+            continue
+        value = row.get(field)
+        unfinished = (evidence or {}).get("incomplete_attempts") or 0
+        if value is None or missing.get("latency") or unfinished:
+            # A percentile can move either way when more attempts arrive, so no verdict until all are in.
+            gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
+                   else f"{unfinished} scheduled attempts not completed" if unfinished else "no latency measured")
+            reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
+        else:
+            ok = value <= rules[key]
+            reasons.append({"rule": key, "outcome": "pass" if ok else "fail",
+                            "detail": f"{field.split('_')[0]} latency {value:,.0f} ms, limit {rules[key]:,.0f} ms"})
+    for kind in rules.get("require") or []:
+        rule = f"require.{kind}"
+        if kind == "cost":
+            ok, gap = bool(row.get("cost_known")), "cost unknown (no verified price, or an attempt has no usage)"
+        elif evidence is None:
+            ok, gap = False, "no per-attempt evidence in these results"
+        elif kind == "usage":
+            measured = (evidence.get("completed_attempts") or 0) - (evidence.get("errored_attempts") or 0)
+            ok = measured > 0 and not missing.get("usage")
+            gap = (f"{missing.get('usage')} attempts have no token usage" if missing.get("usage")
+                   else "no successful attempt reported token usage")
+        elif kind == "latency":
+            ok = not missing.get("latency") and row.get("median_latency_ms") is not None
+            gap = "latency missing on some or all attempts"
+        else:  # complete
+            incomplete = evidence.get("incomplete_attempts")
+            ok = (evidence.get("scheduled_attempts") is not None and incomplete == 0
+                  and not (evidence.get("statuses") or {}).get("no_data"))
+            gap = (f"{incomplete} scheduled attempts not completed" if incomplete
+                   else "configured repeats unknown, so completeness cannot be checked" if incomplete is None
+                   else "some examples have no completed attempts")
+        reasons.append({"rule": rule, "outcome": "pass" if ok else "unknown",
+                        "detail": "present" if ok else gap})
+    outcomes = {r["outcome"] for r in reasons}
+    status = "ineligible" if "fail" in outcomes else ("unknown" if "unknown" in outcomes else "eligible")
+    return {"status": status, "reasons": reasons}
+
+
+def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
+    None when the file has none of these: verdicts then come from each row's recorded meets_threshold."""
+    if rules is not None:
+        return validate_eligibility(rules)
+    if results.get("eligibility_rules"):
+        return validate_eligibility(results["eligibility_rules"])
+    if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
+        return default_eligibility(results["pass_threshold"])
+    return None
+
+
+def row_verdict(row: Dict[str, Any], rules: Optional[Dict[str, Any]], evidence: Optional[Dict[str, Any]],
+                examples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Verdict under `rules`; with no rules available, the run's own recorded meets_threshold (the same
+    fallback ranking and routing use, so all tools agree)."""
+    if rules is not None:
+        return evaluate_eligibility(row, rules, evidence, examples)
+    met = row.get("meets_threshold")
+    if not isinstance(met, bool):
+        return {"status": "unknown", "reasons": [{"rule": "pass_threshold", "outcome": "unknown",
+                                                  "detail": "no rules, pass threshold or recorded verdict in these results"}]}
+    return {"status": "eligible" if met else "ineligible",
+            "reasons": [{"rule": "pass_threshold", "outcome": "pass" if met else "fail",
+                         "detail": "as recorded by the run (the file does not state its threshold)"}]}
+
+
+def apply_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """Eligibility verdict per candidate id for a results object (v1 or v2); rules as in resolve_rules()."""
+    rules = resolve_rules(results, rules)
+    examples = results_examples(results)
+    return {row["id"]: row_verdict(row, rules, results_evidence(results, row["id"]), examples)
+            for row in results.get("summary") or [] if isinstance(row, dict) and "id" in row}
 
 
 def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -413,6 +623,107 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
         if isinstance(rec, dict) and rec.get("example") not in seen:
             seen.append(rec.get("example"))
     return [{"id": eid, "tags": [], "fingerprint": None} for eid in seen]
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def describe_evidence(ev: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """Plain-language evidence: `summary` (examples vs attempts and statuses) and `gaps` (errors and
+    missing measurements, empty when there are none). Shared by summary.md, ranking and the report."""
+    if not ev:
+        return {"summary": "no per-example evidence in these results", "gaps": ""}
+    repeats = ev.get("configured_repeats")
+    parts = [_plural(ev["unique_examples"], "unique example"),
+             _plural(repeats, "configured repeat") if repeats is not None else "configured repeats unknown",
+             _plural(ev["completed_attempts"], "completed attempt")]
+    if ev.get("incomplete_attempts"):
+        parts.append(f"{ev['incomplete_attempts']} scheduled attempts not completed")
+    st = ev["statuses"]
+    summary = (f"{', '.join(parts[:3])}{'; ' + parts[3] if len(parts) > 3 else ''}. Examples: {st['pass']} pass, "
+               f"{st['mixed']} mixed, {st['fail']} fail, {st['no_data']} no data")
+    gaps = []
+    if ev.get("errored_attempts"):
+        gaps.append(f"{_plural(ev['errored_attempts'], 'errored attempt')} (counted as failures)")
+    missing = {k: v for k, v in (ev.get("missing_measurements") or {}).items() if v}
+    if missing:
+        gaps.append("missing " + ", ".join(f"{k} on {_plural(v, 'attempt')}" for k, v in missing.items()))
+    return {"summary": summary, "gaps": "; ".join(gaps)}
+
+
+def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None,
+                    candidate_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Coverage and evidence for a results object (v1 or v2): a file-level summary plus, per candidate,
+    examples vs attempts, statuses, per-tag figures, gaps and the eligibility verdict with every reason.
+    Uses the same evaluator as ranking and routing, so verdicts always agree."""
+    version = results_schema_version(results)
+    rules_used = resolve_rules(results, rules)
+    examples = results_examples(results)
+    rows = [r for r in results.get("summary") or [] if isinstance(r, dict) and "id" in r]
+    known = [r["id"] for r in rows]
+    if candidate_ids:
+        unknown_ids = sorted(set(candidate_ids) - set(known))
+        if unknown_ids:
+            raise ConfigError(f"Unknown candidate id(s) {unknown_ids}. Known: {', '.join(known)}.")
+        rows = [r for r in rows if r["id"] in candidate_ids]
+    tags = sorted({t for ex in examples for t in ex["tags"]})
+    fingerprinted = sum(1 for ex in examples if ex.get("fingerprint"))
+    notes = []
+    if version == 1:
+        notes.append("Version 1 results: no example fingerprints or tags, so per-example comparison with other "
+                      "runs is not possible and tag rules come out unknown.")
+    if not results.get("records"):
+        notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
+    candidates = []
+    for row in rows:
+        ev = results_evidence(results, row["id"])
+        text = describe_evidence(ev)
+        entry = {
+            "id": row["id"], "model": row.get("model"),
+            "attempt_pass_rate": row.get("pass_rate"), "attempts_passed": row.get("passed"), "attempts": row.get("calls"),
+            "example_pass_rate": ev.get("example_pass_rate") if ev else None,
+            "evidence_summary": text["summary"], "evidence_gaps": text["gaps"],
+            "eligibility": row_verdict(row, rules_used, ev, examples),
+        }
+        if ev:
+            entry.update({k: ev.get(k) for k in ("unique_examples", "configured_repeats", "scheduled_attempts",
+                                                  "completed_attempts", "incomplete_attempts", "errored_attempts",
+                                                  "missing_measurements", "statuses")})
+            entry["by_tag"] = ev.get("by_tag") or {}
+        candidates.append(entry)
+    return {
+        "schema_version": version,
+        # None when the file lists no examples and has no records to count them from (unknown, not zero).
+        "unique_examples": len(examples) if examples else None,
+        "configured_repeats": results.get("repeats"),
+        "tags": tags,
+        "untagged_examples": sum(1 for ex in examples if not ex["tags"]) if examples else None,
+        "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "unknown",
+        "eligibility_rules": rules_used if rules_used is not None else {},
+        "notes": notes + ([] if rules_used is not None else
+                          ["No eligibility rules or pass threshold in this file: verdicts use each model's recorded "
+                           "meets_threshold. Pass eligibility to apply explicit rules."]),
+        "candidates": candidates,
+    }
+
+
+def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
+    With rules None, the results are returned unchanged (rows keep their stored verdicts)."""
+    if rules is None:
+        return results
+    rules = validate_eligibility(rules)
+    verdicts = apply_eligibility(results, rules)
+    rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
+            for r in results.get("summary") or []]
+    return dict(results, summary=rows, eligibility_rules=rules)
+
+
+def row_is_eligible(row: Dict[str, Any]) -> bool:
+    """Eligible under the stored verdict; rows without one (v1 files) fall back to meets_threshold."""
+    verdict = row.get("eligibility")
+    return verdict.get("status") == "eligible" if isinstance(verdict, dict) else bool(row.get("meets_threshold"))
 
 
 # --------------------------------------------------------------------------

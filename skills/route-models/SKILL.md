@@ -12,7 +12,7 @@ Use evidence to send each request to the cheapest model that is likely to succee
 
 ## Inputs
 
-- **Preferred**: `results.json` from eval-models. The chain is every candidate that met the threshold with a known cost, ordered by cost per passing call, keeping each model only if it is more reliable than the cheaper ones before it (dominated models are dropped and listed).
+- **Preferred**: `results.json` from eval-models. The chain is every candidate that is eligible under the run's eligibility rules (default: its pass threshold; `--eligibility rules.json` applies other rules) with a known cost, ordered by cost per passing call, keeping each model only if it is more reliable than the cheaper ones before it (dominated models are dropped and listed).
 - **Otherwise**: an explicit order from the user via `--chain id1,id2`. Without eval evidence, say clearly that the order is an untested assumption and recommend running eval-models first.
 
 ## Guards: the part that makes escalation useful
