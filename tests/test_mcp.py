@@ -408,6 +408,15 @@ class McpProtocolTest(unittest.TestCase):
             self.assertIn("| Model | Eligible | Attempt pass rate |", md)
             self.assertIn("unknown number of unique examples", md)
             self.assertNotIn("0 unique examples", md)
+            # Every rule's reason is shown, passing ones included, so an eligible verdict is explained too.
+            self.assertIn("Eligibility reasons (every rule, passed or not):", md)
+            self.assertIn("big: eligible — pass_threshold pass", md)
+            # Summary-only file: the recorded error count is kept as a known gap.
+            errs = dict(sample_results(), summary=[dict(r, errors=3) if r["id"] == "small" else r
+                                                   for r in sample_results()["summary"]])
+            small = [x for x in result_json(c.call("modelfinder_evidence_report", {"results": errs}))["candidates"]
+                     if x["id"] == "small"][0]
+            self.assertEqual((small["errored_attempts"], small["evidence_gaps"]), (3, "3 errored attempts (counted as failures)"))
             self.assertIn("evidence_summary", json.dumps(ranked["ranked"][0]))
             unknown = c.call("modelfinder_rank_eval_results", {"results": dict(v2, schema="model-finder-eval/9")})
             self.assertTrue(unknown["isError"])

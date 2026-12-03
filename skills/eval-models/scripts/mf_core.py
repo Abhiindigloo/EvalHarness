@@ -673,17 +673,27 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
     if version == 1:
         notes.append("Version 1 results: no example fingerprints or tags, so per-example comparison with other "
                       "runs is not possible and tag rules come out unknown.")
+    rows_all = [r for r in results.get("summary") or [] if isinstance(r, dict) and "id" in r]
     if not results.get("records"):
-        notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
+        if any(isinstance(r.get("evidence"), dict) for r in rows_all):
+            notes.append("No per-call records in this file: example-level figures come from the evidence stored "
+                         "with each model.")
+        else:
+            notes.append("No per-call records or stored evidence in this file: example-level evidence and "
+                         "example or tag rules are unknown.")
     candidates = []
     for row in rows:
         ev = results_evidence(results, row["id"])
         text = describe_evidence(ev)
+        if ev is None and isinstance(row.get("errors"), int) and row["errors"]:
+            # Summary-only files still record how many calls errored; keep that known gap visible.
+            text["gaps"] = f"{_plural(row['errors'], 'errored attempt')} (counted as failures)"
         entry = {
             "id": row["id"], "model": row.get("model"),
             "attempt_pass_rate": row.get("pass_rate"), "attempts_passed": row.get("passed"), "attempts": row.get("calls"),
             "example_pass_rate": ev.get("example_pass_rate") if ev else None,
             "evidence_summary": text["summary"], "evidence_gaps": text["gaps"],
+            "errored_attempts": row.get("errors") if ev is None else ev.get("errored_attempts"),
             "eligibility": row_verdict(row, rules_used, ev, examples),
         }
         if ev:

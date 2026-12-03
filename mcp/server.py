@@ -531,9 +531,10 @@ def md_evidence(r: Dict[str, Any]) -> str:
     for c in r["candidates"]:
         out.append(f"| {c['id']} | {c['eligibility']['status']} | {_pct(c['attempt_pass_rate'])} | "
                    f"{_pct(c['example_pass_rate'])} | {c['evidence_summary']} | {c['evidence_gaps'] or '-'} |")
-    open_rules = [(c["id"], x) for c in r["candidates"] for x in c["eligibility"]["reasons"] if x["outcome"] != "pass"]
-    if open_rules:
-        out += ["", "Rules not passed:"] + [f"- {cid}: {x['rule']} {x['outcome']} ({x['detail']})" for cid, x in open_rules]
+    out += ["", "Eligibility reasons (every rule, passed or not):"]
+    for c in r["candidates"]:
+        reasons = "; ".join(f"{x['rule']} {x['outcome']} ({x['detail']})" for x in c["eligibility"]["reasons"])
+        out.append(f"- {c['id']}: {c['eligibility']['status']} — {reasons or 'no rules applied'}")
     if r["tags"] or r["untagged_examples"]:
         names = [c["id"] for c in r["candidates"]]
         groups = r["tags"] + (["untagged"] if r["untagged_examples"] else [])
