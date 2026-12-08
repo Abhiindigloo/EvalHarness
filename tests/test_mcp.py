@@ -404,6 +404,17 @@ class McpProtocolTest(unittest.TestCase):
             self.assertEqual(strict["candidates"][0]["eligibility"]["status"], "unknown")
             self.assertTrue(c.call("modelfinder_evidence_report", {"results": sample_results(),
                                                                    "candidates": ["nope"]})["isError"])
+            throttled = sample_results()
+            throttled["summary"][0].update(rate_limited=3, calls=13)
+            limited = result_json(c.call("modelfinder_rank_eval_results", {"results": throttled}))
+            self.assertEqual({r["id"]: r["rate_limited"] for r in limited["ranked"]}["small"], 3)
+            self.assertIn("Rate-limited attempts (HTTP 429) were not scored", limited["caveat"])
+            self.assertIn("| Rate-limited |", c.call("modelfinder_rank_eval_results",
+                                                     {"results": throttled})["content"][0]["text"])
+            gap = {x["id"]: x for x in result_json(c.call("modelfinder_evidence_report",
+                                                          {"results": throttled}))["candidates"]}["small"]
+            self.assertEqual(gap["rate_limited_attempts"], 3)
+            self.assertIn("3 rate-limited attempts", gap["evidence_gaps"])
             md = c.call("modelfinder_evidence_report", {"results": sample_results()})["content"][0]["text"]
             self.assertIn("| Model | Eligible | Attempt pass rate |", md)
             self.assertIn("unknown number of unique examples", md)

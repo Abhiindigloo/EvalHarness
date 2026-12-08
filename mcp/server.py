@@ -379,7 +379,8 @@ def t_rank_eval_results(args: Dict[str, Any]) -> Dict[str, Any]:
         return (order, cpp is None, cpp if cpp is not None else 0, -r["pass_rate"])
 
     ranked = [{**{k: r.get(k) for k in ("id", "model", "pass_rate", "meets_threshold", "cost_per_pass_usd",
-                                        "total_cost_usd", "median_latency_ms", "p95_latency_ms", "errors")},
+                                        "total_cost_usd", "median_latency_ms", "p95_latency_ms", "errors",
+                                        "rate_limited")},
                "eligibility": _status(r),
                "example_pass_rate": (core.results_evidence(results, r["id"]) or {}).get("example_pass_rate"),
                "evidence_summary": core.describe_evidence(core.results_evidence(results, r["id"]))["summary"],
@@ -389,7 +390,9 @@ def t_rank_eval_results(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"recommendation": rec, "ranked": ranked, "cascade": cascade, "dominated": dropped,
             "eligibility_rules": core.resolve_rules(results) or {},
             "data_protection": results.get("data_protection"),
-            "caveat": "Rankings reflect this sample and these checks only; small samples are smoke tests."}
+            "caveat": "Rankings reflect this sample and these checks only; small samples are smoke tests."
+                      + (" Rate-limited attempts (HTTP 429) were not scored: quota, not quality."
+                         if any(r.get("rate_limited") for r in rows) else "")}
 
 
 def t_generate_routing(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -556,13 +559,15 @@ def md_rank(r: Dict[str, Any]) -> str:
         out.append(f"Also eligible, cost unknown: {', '.join(rec['passing_unknown_cost'])}")
     if rec.get("eligibility_unknown"):
         out.append(f"Eligibility unknown (evidence missing, never counted as a pass): {', '.join(rec['eligibility_unknown'])}")
-    out += ["", "| Model | Pass rate | Eligible | Cost per pass | Median latency | Evidence | Open rules |",
-            "|---|---|---|---|---|---|---|"]
+    out += ["", "| Model | Pass rate | Eligible | Cost per pass | Median latency | Rate-limited | Evidence | Open rules |",
+            "|---|---|---|---|---|---|---|---|"]
     for row in r["ranked"]:
         lat = "-" if row["median_latency_ms"] is None else f"{row['median_latency_ms']:,.0f} ms"
         why = "; ".join(f"{x['rule']}: {x['detail']}" for x in row["eligibility_reasons"]) or "-"
         out.append(f"| {row['id']} | {_pct(row['pass_rate'])} | {row['eligibility']} | "
-                   f"{_usd(row['cost_per_pass_usd'])} | {lat} | {row['evidence_summary']} | {why} |")
+                   f"{_usd(row['cost_per_pass_usd'])} | {lat} | "
+                   f"{row['rate_limited'] if row.get('rate_limited') is not None else '-'} | "
+                   f"{row['evidence_summary']} | {why} |")
     out += ["", f"Cascade: {' -> '.join(r['cascade']) or 'none'}. Dropped as dominated: {', '.join(r['dominated']) or 'none'}.",
             r["caveat"]]
     return "\n".join(out)
@@ -743,7 +748,8 @@ TOOLS: List[Dict[str, Any]] = [
      "render": md_evidence,
      "description": "Show how much evidence backs each model's result in a finished eval run (the results.json object "
                     "written by eval_models.py): unique examples vs configured repeats vs completed attempts, "
-                    "pass/fail/mixed/no-data examples, errors, missing cost/usage/latency, per-tag figures, and the "
+                    "pass/fail/mixed/no-data examples, errors, rate-limited (HTTP 429) attempts, missing cost/usage/latency, "
+                    "per-tag figures, and the "
                     "eligibility verdict with every rule's reason. Use it to answer how solid a pick is; to rank models "
                     "use modelfinder_rank_eval_results. Read-only and local: no network calls, no files written. Returns "
                     "a file-level summary with notes and one entry per model.",
