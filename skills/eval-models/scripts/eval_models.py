@@ -143,13 +143,17 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
         mine = [r for r in records if r["candidate"] == cand.id]
         if not mine:
             continue
-        passed = sum(1 for r in mine if r["passed"])
-        errors = sum(1 for r in mine if r["error"])
-        latencies = [r["latency_ms"] for r in mine if r["latency_ms"] is not None and not r["error"]]
-        costs = [r["cost_usd"] for r in mine]
-        cost_known = all(c is not None for c in costs)
+        # A rate-limited attempt (HTTP 429 after retries) never reached a quality check: it is counted on its
+        # own and left out of the pass rate and cost, so a quota problem is not reported as a quality problem.
+        limited = sum(1 for r in mine if core.is_rate_limited(r))
+        scored = [r for r in mine if not core.is_rate_limited(r)]
+        passed = sum(1 for r in scored if r["passed"])
+        errors = sum(1 for r in scored if r["error"])
+        latencies = [r["latency_ms"] for r in scored if r["latency_ms"] is not None and not r["error"]]
+        costs = [r["cost_usd"] for r in scored]
+        cost_known = bool(costs) and all(c is not None for c in costs)
         total_cost = sum(c for c in costs if c is not None) if cost_known else None
-        rate = passed / len(mine)
+        rate = passed / len(scored) if scored else 0.0
         evidence = core.example_evidence(records, cand.id, cfg["examples"], cfg["repeats"])
         rows.append({
             "id": cand.id,
@@ -158,6 +162,7 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "calls": len(mine),
             "passed": passed,
             "errors": errors,
+            "rate_limited": limited,
             "pass_rate": rate,
             "meets_threshold": rate >= cfg["pass_threshold"],
             "median_latency_ms": statistics.median(latencies) if latencies else None,
@@ -264,6 +269,20 @@ def evidence_lines(rows: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[str]
     return lines
 
 
+def rate_limit_lines(rows: List[Dict[str, Any]]) -> List[str]:
+    """A note in summary.md when any attempt ended on HTTP 429: quota, not quality."""
+    hit = [r for r in rows if r.get("rate_limited")]
+    if not hit:
+        return []
+    who = ", ".join(f"{r['id']} ({r['rate_limited']} of {r['calls']} attempts)" for r in hit)
+    return ["", "## Rate limits", "",
+            f"Still rate-limited (HTTP 429) after retries: {who}. Those attempts were not scored: they are left "
+            "out of the pass rate and cost and count as incomplete evidence, so eligibility can come out unknown.",
+            "",
+            "Next step: re-run later or with a higher quota, or put the model first in routing with a fallback "
+            "(the router and the LiteLLM config fall back on rate limits)."]
+
+
 def write_summary(path: Path, cfg: Dict[str, Any], rows: List[Dict[str, Any]], rec: Dict[str, Any],
                   records: List[Dict[str, Any]], started: str, protection: Dict[str, Any]) -> None:
     lines = [
@@ -274,21 +293,23 @@ def write_summary(path: Path, cfg: Dict[str, Any], rows: List[Dict[str, Any]], r
         f"- Examples: {len(cfg['examples'])} × repeats: {cfg['repeats']}",
         f"- Eligibility: {describe_rules(cfg['eligibility'])}",
         "",
-        "| Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Median latency | p95 latency "
-        "| Total cost | Cost / passing attempt |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Rate-limited | Median latency "
+        "| p95 latency | Total cost | Cost / passing attempt |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         mark = {"eligible": " ✅", "unknown": " ❔"}.get(r["eligibility"]["status"], "")
         ev = r["evidence"]
         lines.append(
-            f"| {r['id']}{mark} | `{r['model']}` | {r['passed']}/{r['calls']} ({r['pass_rate']:.0%}) | "
+            f"| {r['id']}{mark} | `{r['model']}` | {r['passed']}/{r['calls'] - r['rate_limited']} "
+            f"({r['pass_rate']:.0%}) | "
             f"{ev['statuses']['pass']}/{ev['unique_examples']} ({_fmt_rate(ev['example_pass_rate'])}) | "
-            f"{r['errors']} | {_fmt_ms(r['median_latency_ms'])} | {_fmt_ms(r['p95_latency_ms'])} | "
+            f"{r['errors']} | {r['rate_limited']} | {_fmt_ms(r['median_latency_ms'])} | {_fmt_ms(r['p95_latency_ms'])} | "
             f"{_fmt_usd(r['total_cost_usd'])} | {_fmt_usd(r['cost_per_pass_usd'])} |"
         )
     lines += evidence_lines(rows, cfg)
     lines += eligibility_lines(rows)
+    lines += rate_limit_lines(rows)
     lines += ["", "## Result", ""]
     if rec["cheapest_passing"]:
         lines.append(f"Cheapest eligible candidate on this sample (by cost per passing call): "
@@ -423,8 +444,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         record["output"] = result.text[:OUTPUT_PREVIEW_CHARS]
                 except core.ModelCallError as exc:
                     record["error"] = str(exc)
+                    record["error_kind"] = exc.kind
                 records.append(record)
-                status = "pass" if record["passed"] else ("error" if record["error"] else "fail")
+                status = ("pass" if record["passed"] else "rate-limited" if core.is_rate_limited(record)
+                          else "error" if record["error"] else "fail")
                 print(f"  {cand.id:<20} {ex['id']:<20} run {rep}: {status}")
 
     rows = summarize(records, cfg)

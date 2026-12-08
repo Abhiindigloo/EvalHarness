@@ -43,7 +43,7 @@ If the host cannot execute code or reach the network, give the user the finished
 ## Guarantees and limits
 
 - Keys are read from the environment, never printed, and never written to disk. HTTPS is required except for loopback hosts; redirects are refused.
-- Retries: up to two on HTTP 429 and 5xx, honoring `Retry-After` (capped at 30 seconds).
+- Retries: up to two on HTTP 429 and 5xx, honoring `Retry-After` (capped at 30 seconds). An attempt still rate-limited after that is recorded as `rate_limited`: it is not scored as a failure, it is left out of the pass rate and cost, and summary.md lists it under "Rate limits". Quota and quality need different fixes: re-run later, raise the quota, or route the model first with a fallback.
 - Latency includes network time from the user's machine.
 - Cost uses the configured prices and reported token usage, including cached and reasoning tokens where the provider reports them. Batch discounts, tiered pricing, and taxes are not modeled; mention them when relevant.
 - The script never changes any default model, deploys anything, or uploads results.

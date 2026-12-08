@@ -54,8 +54,21 @@ class ConfigError(ValueError):
     """Raised for invalid configuration. Messages never include secrets."""
 
 
+RATE_LIMITED = "rate_limited"
+
+
 class ModelCallError(RuntimeError):
-    """Raised when a provider call fails after retries."""
+    """Raised when a provider call fails after retries. `kind` is "rate_limited" when the provider still
+    answered HTTP 429 after the retries (a quota or throughput limit, not a quality result), else "error"."""
+
+    def __init__(self, message: str, kind: str = "error") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def is_rate_limited(record: Dict[str, Any]) -> bool:
+    """True for an attempt that ended on HTTP 429: its quality was never measured."""
+    return record.get("error_kind") == RATE_LIMITED
 
 
 # --------------------------------------------------------------------------
@@ -358,13 +371,19 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
     """Coverage and evidence for one candidate: examples vs attempts, per-example statuses, per-tag groups.
 
     `examples` is a list of {"id", "tags"}; `repeats` is the configured repeats (None if unknown).
-    Overall figures always come from unique examples; tag groups can overlap."""
+    Overall figures always come from unique examples; tag groups can overlap. A rate-limited attempt
+    (HTTP 429 after retries) is counted on its own and is not a completed attempt: its quality was never
+    measured, so it stays incomplete evidence rather than a failure."""
     outcomes: Dict[str, List[bool]] = {ex["id"]: [] for ex in examples}
     errors = {eid: 0 for eid in outcomes}
+    limited = {eid: 0 for eid in outcomes}
     missing = {eid: {"cost": 0, "usage": 0, "latency": 0} for eid in outcomes}
     for rec in records:
         eid = rec.get("example")
         if rec.get("candidate") != candidate_id or eid not in outcomes:
+            continue
+        if is_rate_limited(rec):
+            limited[eid] += 1
             continue
         outcomes[eid].append(bool(rec.get("passed")) and not rec.get("error"))
         if rec.get("error"):
@@ -385,6 +404,7 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
             "completed_attempts": completed,
             "incomplete_attempts": (scheduled - completed) if scheduled is not None else None,
             "errored_attempts": sum(errors[i] for i in ids),
+            "rate_limited_attempts": sum(limited[i] for i in ids),
             "missing_measurements": {k: sum(missing[i][k] for i in ids) for k in ("cost", "usage", "latency")},
         }
 
@@ -644,6 +664,9 @@ def describe_evidence(ev: Optional[Dict[str, Any]]) -> Dict[str, str]:
     summary = (f"{', '.join(parts[:3])}{'; ' + parts[3] if len(parts) > 3 else ''}. Examples: {st['pass']} pass, "
                f"{st['mixed']} mixed, {st['fail']} fail, {st['no_data']} no data")
     gaps = []
+    if ev.get("rate_limited_attempts"):
+        gaps.append(f"{_plural(ev['rate_limited_attempts'], 'rate-limited attempt')} (HTTP 429; quality not "
+                    "measured, so not counted as failures)")
     if ev.get("errored_attempts"):
         gaps.append(f"{_plural(ev['errored_attempts'], 'errored attempt')} (counted as failures)")
     missing = {k: v for k, v in (ev.get("missing_measurements") or {}).items() if v}
@@ -685,21 +708,30 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
     for row in rows:
         ev = results_evidence(results, row["id"])
         text = describe_evidence(ev)
-        if ev is None and isinstance(row.get("errors"), int) and row["errors"]:
-            # Summary-only files still record how many calls errored; keep that known gap visible.
-            text["gaps"] = f"{_plural(row['errors'], 'errored attempt')} (counted as failures)"
+        if ev is None:
+            # Summary-only files still record how many calls errored or were rate-limited; keep those gaps visible.
+            known = []
+            if isinstance(row.get("rate_limited"), int) and row["rate_limited"]:
+                known.append(f"{_plural(row['rate_limited'], 'rate-limited attempt')} (HTTP 429; quality not "
+                             "measured, so not counted as failures)")
+            if isinstance(row.get("errors"), int) and row["errors"]:
+                known.append(f"{_plural(row['errors'], 'errored attempt')} (counted as failures)")
+            text["gaps"] = "; ".join(known)
         entry = {
             "id": row["id"], "model": row.get("model"),
             "attempt_pass_rate": row.get("pass_rate"), "attempts_passed": row.get("passed"), "attempts": row.get("calls"),
             "example_pass_rate": ev.get("example_pass_rate") if ev else None,
             "evidence_summary": text["summary"], "evidence_gaps": text["gaps"],
             "errored_attempts": row.get("errors") if ev is None else ev.get("errored_attempts"),
+            "rate_limited_attempts": (row.get("rate_limited") if ev is None
+                                      else ev.get("rate_limited_attempts", row.get("rate_limited"))),
             "eligibility": row_verdict(row, rules_used, ev, examples),
         }
         if ev:
             entry.update({k: ev.get(k) for k in ("unique_examples", "configured_repeats", "scheduled_attempts",
                                                   "completed_attempts", "incomplete_attempts", "errored_attempts",
                                                   "missing_measurements", "statuses")})
+            entry["rate_limited_attempts"] = ev.get("rate_limited_attempts", row.get("rate_limited"))
             entry["by_tag"] = ev.get("by_tag") or {}
         candidates.append(entry)
     return {
@@ -993,7 +1025,8 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
                 time.sleep(min(wait, MAX_RETRY_WAIT_S))
                 retries += 1
                 continue
-            raise ModelCallError(f"HTTP {status}: {detail}") from None
+            raise ModelCallError(f"HTTP {status}: {detail}",
+                                 kind=RATE_LIMITED if status == 429 else "error") from None
         except urllib.error.URLError as exc:
             raise ModelCallError(f"Network error: {_scrub(str(exc.reason), secret)}") from None
         except json.JSONDecodeError:

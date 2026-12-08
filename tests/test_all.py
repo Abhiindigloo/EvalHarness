@@ -72,6 +72,10 @@ class MockProvider(BaseHTTPRequestHandler):
                 self.send_header("Location", "https://example.com/steal")
                 self.end_headers()
                 return
+            if model == "throttled":
+                return self._send(429, {"error": "daily quota exhausted"}, {"Retry-After": "0"})
+            if model == "broken":
+                return self._send(500, {"error": "upstream"}, {"Retry-After": "0"})
             if model == "flaky":
                 MockProvider.flaky_hits += 1
                 if MockProvider.flaky_hits == 1:
@@ -332,12 +336,46 @@ class EndToEndTest(unittest.TestCase):
             self.assertTrue(hard["escalated"])
             self.assertIn("not valid JSON", hard["attempts"][0]["reason"])
 
+    def test_rate_limited_run(self):
+        with MockServer() as srv:
+            cfg = json.loads(self._config(srv.url).read_text())
+            cfg["candidates"] = cfg["candidates"][:2] + [
+                {"id": "free", "provider": "openai_compatible", "model": "throttled", "base_url": srv.url,
+                 "api_key_env": "MF_TEST_KEY", "price_per_million": price(0, 0)}]
+            path = self.tmp / "throttled.json"
+            path.write_text(json.dumps(cfg))
+            out = self.tmp / "throttled"
+            self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
+            results = json.loads((out / "results.json").read_text())
+            free = {r["id"]: r for r in results["summary"]}["free"]
+            self.assertEqual((free["calls"], free["rate_limited"], free["errors"], free["passed"]), (2, 2, 0, 0))
+            self.assertIsNone(free["total_cost_usd"])
+            self.assertEqual(free["evidence"]["rate_limited_attempts"], 2)
+            self.assertEqual(free["evidence"]["incomplete_attempts"], 2)
+            self.assertEqual(free["eligibility"]["status"], "unknown")  # never "ineligible" for quota alone
+            self.assertNotEqual(results["recommendation"]["cheapest_passing"], "free")
+            self.assertEqual({r.get("error_kind") for r in results["records"] if r["candidate"] == "free"},
+                             {core.RATE_LIMITED})
+            md = (out / "summary.md").read_text()
+            self.assertIn("## Rate limits", md)
+            self.assertIn("free (2 of 2 attempts)", md)
+            report = core.evidence_report(results)
+            entry = {c["id"]: c for c in report["candidates"]}["free"]
+            self.assertEqual(entry["rate_limited_attempts"], 2)
+            self.assertIn("rate-limited", entry["evidence_gaps"])
+
     def test_retry_redirect_and_dry_run(self):
         with MockServer() as srv:
             settings = core.Settings(max_output_tokens=50, timeout_s=5)
             flaky = core.validate_candidate({"id": "f", "provider": "openai_compatible", "model": "flaky",
                                              "base_url": srv.url, "api_key_env": "MF_TEST_KEY"}, 0)
             self.assertEqual(core.call_model(flaky, "hi", settings).retries, 1)
+            for model, kind in (("throttled", core.RATE_LIMITED), ("broken", "error")):
+                cand = core.validate_candidate({"id": model, "provider": "openai_compatible", "model": model,
+                                                "base_url": srv.url, "api_key_env": "MF_TEST_KEY"}, 0)
+                with self.assertRaises(core.ModelCallError) as ctx:
+                    core.call_model(cand, "hi", settings)
+                self.assertEqual(ctx.exception.kind, kind)
             redir = core.validate_candidate({"id": "r", "provider": "openai_compatible", "model": "redirect",
                                              "base_url": srv.url, "api_key_env": "MF_TEST_KEY"}, 0)
             with self.assertRaises(core.ModelCallError) as ctx:
@@ -419,6 +457,27 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(untagged["missing_measurements"], {"cost": 1, "usage": 0, "latency": 0})
         self.assertEqual((ev["by_tag"]["y"]["completed_attempts"], ev["by_tag"]["y"]["incomplete_attempts"]), (3, 1))
 
+    def test_rate_limited_attempts_are_not_failures(self):
+        ok = {"candidate": "m", "passed": True, "error": None, "cost_usd": 0.001, "latency_ms": 10.0,
+              "uncached_input_tokens": 5, "output_tokens": 5}
+        limited = {"candidate": "m", "passed": False, "error": "HTTP 429: quota", "error_kind": core.RATE_LIMITED,
+                   "cost_usd": None, "latency_ms": None, "uncached_input_tokens": None, "output_tokens": None}
+        records = [dict(ok, example="a"), dict(limited, example="a"), dict(limited, example="b"),
+                   dict(limited, example="b")]
+        ev = core.example_evidence(records, "m", [{"id": "a", "tags": ["x"]}, {"id": "b", "tags": []}], 2)
+        self.assertEqual(ev["per_example"], {"a": "pass", "b": "no_data"})
+        self.assertEqual((ev["completed_attempts"], ev["incomplete_attempts"], ev["errored_attempts"],
+                          ev["rate_limited_attempts"]), (1, 3, 0, 3))
+        self.assertEqual(ev["missing_measurements"], {"cost": 0, "usage": 0, "latency": 0})
+        self.assertEqual((ev["by_tag"]["x"]["rate_limited_attempts"], ev["by_tag"]["untagged"]["rate_limited_attempts"]),
+                         (1, 2))
+        self.assertIn("3 rate-limited attempts (HTTP 429; quality not measured, so not counted as failures)",
+                      core.describe_evidence(ev)["gaps"])
+        # Records without error_kind (v1 files) keep today's meaning: an error is a failure.
+        legacy = core.example_evidence([dict(limited, example="a", error_kind=None)], "m", [{"id": "a", "tags": []}], 1)
+        self.assertEqual((legacy["errored_attempts"], legacy["rate_limited_attempts"], legacy["per_example"]["a"]),
+                         (1, 0, "fail"))
+
     def test_config_tags_and_fingerprints(self):
         cand = {"id": "c", "provider": "openai_compatible", "model": "m", "base_url": "http://localhost:1"}
         ex = {"id": "e", "input": "hello", "checks": [{"type": "contains", "value": "hi"}]}
@@ -457,6 +516,15 @@ class EligibilityTest(unittest.TestCase):
     def verdict(self, rules, row=None, evidence=None):
         ev = evidence or self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 2})
         return core.evaluate_eligibility(row or self.row(), core.validate_eligibility(rules), ev, self.EXAMPLES)
+
+    def test_rate_limited_attempts_make_verdict_unknown(self):
+        # 2 of 6 attempts rate-limited, all 4 scored attempts passed: quota could still hide failures.
+        ev = dict(self.evidence({"a": "pass", "b": "pass", "c": "no_data"}, {"a": 2, "b": 2, "c": 0},
+                                incomplete=2), rate_limited_attempts=2)
+        verdict = self.verdict({"min_pass_rate": 0.9}, row=self.row(passed=4, calls=6, pass_rate=1.0,
+                                                                      rate_limited=2), evidence=ev)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("between 66.7% and 100%", verdict["reasons"][0]["detail"])
 
     def test_rules_validated(self):
         self.assertEqual(core.validate_eligibility({"require": ["latency", "cost", "cost"], "min_pass_rate": 1}),

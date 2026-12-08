@@ -80,12 +80,13 @@ Version 1 results files (`model-finder-eval/1`) still load in the ranking and ro
 |---|---|
 | `unique_examples`, `configured_repeats`, `scheduled_attempts`, `completed_attempts`, `incomplete_attempts` | Examples vs attempts, e.g. "4 unique examples, 2 configured repeats, 7 completed attempts". |
 | `errored_attempts` | Completed attempts that errored; they count as failures. |
+| `rate_limited_attempts` | Attempts the provider still answered with HTTP 429 after retries. Their quality was never measured, so they are not completed attempts and not failures: they count as incomplete evidence, and a rate or latency rule they could change comes out `unknown`. |
 | `missing_measurements` | Non-errored attempts with no `cost`, `usage` or `latency`. |
 | `per_example` | Status per example id: `pass` (every completed attempt passed), `fail` (every completed attempt failed), `mixed`, or `no_data` (no completed attempts). `pass` describes observed attempts only. |
 | `statuses`, `example_pass_rate` | Counts of each status; passing examples ÷ unique examples. |
-| `by_tag` | Per tag, plus `untagged`: the status counts and example pass rate, and the attempt-level fields above (scheduled, completed, incomplete and errored attempts, missing measurements). An example with several tags counts in each group, so groups can overlap; overall figures always come from unique examples. |
+| `by_tag` | Per tag, plus `untagged`: the status counts and example pass rate, and the attempt-level fields above (scheduled, completed, incomplete, errored and rate-limited attempts, missing measurements). An example with several tags counts in each group, so groups can overlap; overall figures always come from unique examples. |
 
-`pass_rate` and `cost_per_pass_usd` are unchanged and attempt-based (`cost_per_pass_basis: "passing attempts"`).
+`pass_rate` and `cost_per_pass_usd` are attempt-based (`cost_per_pass_basis: "passing attempts"`). Rate-limited attempts are left out of both: `pass_rate` = passed ÷ (calls − `rate_limited`), and cost covers the attempts that reached the model. Each summary row has `rate_limited`, and each record that ended on HTTP 429 has `error_kind: "rate_limited"` (other failed calls: `"error"`). Version 1 files have no `error_kind`, so every error there still counts as a failure.
 
 ## Eligibility
 
