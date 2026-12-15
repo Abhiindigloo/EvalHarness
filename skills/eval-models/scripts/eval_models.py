@@ -166,6 +166,7 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "cost_per_pass_usd": (total_cost / passed) if (total_cost is not None and passed) else None,
             "cost_per_pass_basis": "passing attempts",
             "cost_known": cost_known,
+            "lifecycle": cand.lifecycle,
             "evidence": evidence,
         })
         rows[-1]["eligibility"] = core.evaluate_eligibility(rows[-1], cfg["eligibility"], evidence, cfg["examples"])

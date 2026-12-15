@@ -9,6 +9,11 @@ Step 1 of 1.4.0: results schema v2.
 - **Coverage and evidence per model**: unique examples vs configured repeats vs completed attempts, errored attempts (counted as failures), missing cost/usage/latency, a pass / fail / mixed / no-data status per example, the example pass rate, and the same per tag. `summary.md` gains a "Coverage and evidence" section and a by-tag table. Cost per pass stays attempt-based and is now labelled so.
 - **Compatibility**: ranking and routing accept both version 1 and version 2 results files; ranking, the recommendation and routing are unchanged.
 
+Step 2b of 1.4.0: model retirement as an eligibility rule.
+
+- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically.
+- **`min_days_before_retirement` rule** (optional `as_of`): a model retiring sooner, or already retired, is `ineligible`; no verified date is `unknown`, never eligible. Ranking, recommendation and routing pick it up through the shared evaluator.
+
 Step 2 of 1.4.0: shared eligibility evaluator.
 
 - **Eligibility rules** (`eligibility` in the eval config): minimum attempt and example pass rates, per-tag example pass rates, p95 and median latency limits, and required evidence (`cost`, `usage`, `latency`, `complete`). Without rules, eligibility is the existing `pass_threshold`, so results are unchanged.

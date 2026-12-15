@@ -25,6 +25,7 @@ A JSON object. Unknown top-level fields are ignored.
 | `api_key_env` | Name of the environment variable holding the key (UPPER_SNAKE). Required except for keyless `openai_compatible` local servers. |
 | `base_url` | Optional for anthropic/openai/gemini (defaults to the official API); required for `openai_compatible`. HTTPS only, except `http://localhost` or loopback IPs. No credentials, query strings, or fragments. |
 | `price_per_million` | `null`, or `{"input", "output", "cached_input"?, "source", "checked"}` in USD per million tokens. `source` and `checked` are required. |
+| `lifecycle` | `null`, or `{"retires_on": "YYYY-MM-DD", "source", "checked": "YYYY-MM-DD"}` from the provider's official deprecations page for this exact route. All three are required. The tool never looks dates up or guesses them. |
 
 Fields named `api_key`, `key`, `token`, `secret`, or `authorization` are rejected so keys never live in the file.
 
@@ -97,6 +98,7 @@ One evaluator decides which models qualify, for the recommendation, `modelfinder
 | `min_example_pass_rate` | Example pass rate (examples where every attempt passed ÷ unique examples), 0–1. |
 | `min_tag_pass_rate` | `{tag: 0–1}`: example pass rate within each tag (`untagged` allowed). |
 | `max_p95_ms`, `max_median_ms` | Latency limits in milliseconds. |
+| `min_days_before_retirement` | Whole days a model must still be available. Uses the candidate's `lifecycle.retires_on`; closer than this, or already past = `ineligible`; no verified date = `unknown`. Optional `as_of` (`YYYY-MM-DD`, default today UTC) makes a verdict reproducible. |
 | `require` | Evidence that must be present: any of `cost`, `usage`, `latency`, `complete` (every scheduled attempt finished). |
 
 Each model gets `eligibility: {status, reasons}` in `summary[]`, with one reason per rule (`pass`, `fail` or `unknown`, plus a detail). Precedence: any known rule failure → `ineligible`; otherwise any missing evidence → `unknown`; otherwise `eligible`. Missing evidence is never counted as a pass: when attempts are missing, a rate is checked against its best and worst possible values, and only a result that holds either way is a pass or a fail. An example counts as passing for sure only when all its configured repeats completed and passed. Latency limits stay `unknown` until every scheduled attempt has finished, because a percentile can move either way as attempts arrive. `require: usage` needs at least one successful attempt, so an all-error run is never `eligible`, and `require: complete` needs a known number of scheduled attempts, so version 1 files without `repeats` are `unknown`.

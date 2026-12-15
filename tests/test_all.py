@@ -484,6 +484,47 @@ class EligibilityTest(unittest.TestCase):
         no_ev = core.evaluate_eligibility(self.row(), {"min_example_pass_rate": 0.5}, None, self.EXAMPLES)
         self.assertEqual(no_ev["status"], "unknown")
 
+    def retirement(self, retires_on, days=90, as_of="2026-12-15", lifecycle=True):
+        row = self.row()
+        if lifecycle:
+            row["lifecycle"] = {"retires_on": retires_on, "source": "https://example.com/deprecations", "checked": "2026-12-15"}
+        return self.verdict({"min_days_before_retirement": days, "as_of": as_of}, row=row)
+
+    def test_retirement_rule(self):
+        far = self.retirement("2027-06-30")
+        self.assertEqual(far["status"], "eligible")
+        self.assertIn("retires 2027-06-30 (197 days from 2026-12-15)", far["reasons"][0]["detail"])
+        soon = self.retirement("2027-02-19")
+        self.assertEqual(soon["status"], "ineligible")
+        self.assertEqual(self.retirement("2027-03-15")["status"], "eligible")  # exactly 90 days
+        gone = self.retirement("2026-12-01")
+        self.assertEqual(gone["status"], "ineligible")
+        self.assertIn("retired 14 days ago", gone["reasons"][0]["detail"])
+
+    def test_retirement_missing_date_is_unknown_and_failure_wins(self):
+        self.assertEqual(self.retirement(None, lifecycle=False)["status"], "unknown")
+        row = self.row(pass_rate=0.5, passed=3)
+        v = self.verdict({"min_pass_rate": 0.9, "min_days_before_retirement": 30}, row=row)
+        self.assertEqual(v["status"], "ineligible")
+        self.assertEqual({r["outcome"] for r in v["reasons"]}, {"fail", "unknown"})
+
+    def test_retirement_validation(self):
+        self.assertEqual(core.validate_eligibility({"min_days_before_retirement": 90, "as_of": "2026-12-15"}),
+                         {"min_days_before_retirement": 90, "as_of": "2026-12-15"})
+        for bad in ({"min_days_before_retirement": -1}, {"min_days_before_retirement": 1.5},
+                    {"min_days_before_retirement": True}, {"min_days_before_retirement": 30, "as_of": "15/12/2026"},
+                    {"min_days_before_retirement": 30, "as_of": "2026-02-30"}, {"as_of": "2026-12-15"}):
+            with self.assertRaises(core.ConfigError, msg=repr(bad)):
+                core.validate_eligibility(bad)
+        good = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1",
+                "lifecycle": {"retires_on": "2027-02-19", "source": "https://example.com/d", "checked": "2026-12-15"}}
+        self.assertEqual(core.validate_candidate(good, 0).lifecycle["retires_on"], "2027-02-19")
+        for bad_lc in ({"retires_on": "2027-02-19", "checked": "2026-12-15"}, {"retires_on": "soon", "source": "u", "checked": "2026-12-15"},
+                       {"retires_on": "2027-02-19", "source": "u", "checked": "2026-12-15", "extra": 1}, "2027-02-19"):
+            with self.assertRaises(core.ConfigError, msg=repr(bad_lc)):
+                core.validate_candidate({**good, "lifecycle": bad_lc}, 0)
+        self.assertIsNone(core.validate_candidate({k: v for k, v in good.items() if k != "lifecycle"}, 0).lifecycle)
+
     def test_incomplete_attempts_bound_the_rates(self):
         # 'c' has 1 of 2 repeats done and passed: it may still fail, so 2/3 sure, up to 3/3.
         ev = self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 1}, incomplete=1)
