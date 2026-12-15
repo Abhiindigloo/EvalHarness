@@ -15,6 +15,7 @@ Recommend a suitable AI model for the user's actual task. Treat "modal finder" a
 - **eval-models**: run the user's own examples against candidates and measure pass rate, latency, and billed cost. Offer it whenever the choice matters for production.
 - **route-models**: turn eval results into a cheapest-first routing setup with fallbacks.
 - **size-local-model**: estimate weights and KV-cache memory for local deployment.
+- **migrate-model**: when a model the user relies on is being retired or deprecated, plan and test the replacement.
 
 ## Provider coverage
 
@@ -34,7 +35,7 @@ When the user is working in an IDE or coding agent, read references/coding-tasks
 
 ## Audit what the repository already uses
 
-In a repository, start from facts: call the `modelfinder_audit_models` MCP tool (or run `python3 ../eval-models/scripts/repo_scan.py audit .` from this skill's folder). It lists each model ID literal with its provider family, route hints (Bedrock, Vertex AI, Azure, OpenRouter), file:line locations, whether it is hard-coded or an environment-variable default, and the AI SDKs in use. It reads only inside the workspace, skips secret-like files and dependency folders, and never returns line content. Use the inventory to ground the recommendation: which calls could move to a cheaper model, which IDs use `-latest` aliases, and which hard-coded IDs to move into configuration. It does not check deprecation status; verify each ID on the provider's documentation.
+In a repository, start from facts: call the `modelfinder_audit_models` MCP tool (or run `python3 ../eval-models/scripts/repo_scan.py audit .` from this skill's folder). It lists each model ID literal with its provider family, route hints (Bedrock, Vertex AI, Azure, OpenRouter), file:line locations, whether it is hard-coded or an environment-variable default, and the AI SDKs in use. It reads only inside the workspace, skips secret-like files and dependency folders, and never returns line content. Use the inventory to ground the recommendation: which calls could move to a cheaper model, which IDs use `-latest` aliases, and which hard-coded IDs to move into configuration. It does not check deprecation status; verify each ID on the provider's documentation, and use migrate-model when one is retiring.
 
 For planning numbers use the `modelfinder_estimate_cost` tool (monthly token cost, cost per accepted result) instead of mental arithmetic, with prices from official pricing pages only.
 

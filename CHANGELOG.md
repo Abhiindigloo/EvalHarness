@@ -27,6 +27,10 @@ Step 3 of 1.4.0: coverage and evidence report.
 - **Ranking shows evidence too**: each ranked model carries `evidence_summary` and `example_pass_rate`, and the markdown table has an Evidence column.
 - **One fallback everywhere**: results with no stored rules and no `pass_threshold` use each model's recorded `meets_threshold` in ranking, routing and the report alike, and the rules actually applied are echoed back.
 
+New skill: migrate-model.
+
+- **`migrate-model`** plans a move off a model that is being retired or deprecated: it finds every use of the model ID with the audit, records verified retirement dates as `lifecycle` (never looked up or guessed), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and offers new routing. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
+
 ## 1.3.7 (2026-11-04)
 
 Prompt-injection labels, sponsorship links, and a CI fix.
