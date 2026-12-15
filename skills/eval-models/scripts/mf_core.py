@@ -215,9 +215,11 @@ def validate_lifecycle(raw: Any, where: str) -> Optional[Dict[str, str]]:
         raise ConfigError(f"{where}: unknown lifecycle field(s) {unknown}.")
     retires = parse_iso_date(raw.get("retires_on"), f"{where}: lifecycle.retires_on")
     checked = parse_iso_date(raw.get("checked"), f"{where}: lifecycle.checked")
-    source = str(raw.get("source", ""))[:500]
-    if not source:
-        raise ConfigError(f"{where}: lifecycle needs 'source' (official deprecations URL). Use null if not verified.")
+    source = raw.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise ConfigError(f"{where}: lifecycle needs 'source' (official deprecations URL) as a non-empty string. "
+                          "Use lifecycle: null if not verified.")
+    source = source.strip()[:500]
     return {"retires_on": retires.isoformat(), "source": source, "checked": checked.isoformat()}
 
 
@@ -771,9 +773,14 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
 
 def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
-    With rules None, the results are returned unchanged (rows keep their stored verdicts)."""
+    With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
+    rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
+    so a verdict saved at eval time can go stale. A stored `as_of` is kept, so those verdicts stay fixed."""
     if rules is None:
-        return results
+        stored = results.get("eligibility_rules")
+        if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
+            return results
+        rules = stored
     rules = validate_eligibility(rules)
     verdicts = apply_eligibility(results, rules)
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r

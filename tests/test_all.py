@@ -508,6 +508,28 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(v["status"], "ineligible")
         self.assertEqual({r["outcome"] for r in v["reasons"]}, {"fail", "unknown"})
 
+    def test_retirement_stored_rules_are_reapplied_to_saved_results(self):
+        row = self.row()
+        row["lifecycle"] = {"retires_on": "2027-02-19", "source": "https://example.com/d", "checked": "2026-12-15"}
+        row["eligibility"] = {"status": "eligible", "reasons": []}  # saved when the model had more time left
+        later = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_days_before_retirement": 30, "as_of": "2027-02-01"}}
+        self.assertTrue(core.row_is_eligible(row))
+        fresh = core.with_eligibility(later, None)
+        self.assertEqual(fresh["summary"][0]["eligibility"]["status"], "ineligible")
+        self.assertEqual(later["summary"][0]["eligibility"]["status"], "eligible")  # input not mutated
+        # Without a retirement rule, saved verdicts are returned as they are.
+        plain = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_pass_rate": 0.5}}
+        self.assertIs(core.with_eligibility(plain, None), plain)
+
+    def test_lifecycle_source_must_be_a_nonempty_string(self):
+        base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
+        for bad in (None, "", "   ", 5, ["u"]):
+            lc = {"retires_on": "2027-02-19", "source": bad, "checked": "2026-12-15"}
+            with self.assertRaises(core.ConfigError, msg=repr(bad)):
+                core.validate_candidate({**base, "lifecycle": lc}, 0)
+        lc = {"retires_on": "2027-02-19", "source": "  https://example.com/d ", "checked": "2026-12-15"}
+        self.assertEqual(core.validate_candidate({**base, "lifecycle": lc}, 0).lifecycle["source"], "https://example.com/d")
+
     def test_retirement_validation(self):
         self.assertEqual(core.validate_eligibility({"min_days_before_retirement": 90, "as_of": "2026-12-15"}),
                          {"min_days_before_retirement": 90, "as_of": "2026-12-15"})
