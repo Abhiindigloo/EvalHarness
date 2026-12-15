@@ -29,7 +29,7 @@ Step 3 of 1.4.0: coverage and evidence report.
 
 New skill: migrate-model.
 
-- **`migrate-model`** plans a move off a model that is being retired or deprecated: it finds every use of the model ID with the audit, records verified retirement dates as `lifecycle` (never looked up or guessed), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and offers new routing. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
+- **`migrate-model`** plans a move off a model that is being retired or deprecated: it locates the model ID with the audit (a starting point: it pages results and caps locations, so the skill also asks for a direct search and runtime configuration), records retirement dates as `lifecycle` only from an official notice (never looked up or guessed; a remembered date stays a planning note), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and plans routing from the replacements only, re-checked as of the planned switch date. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
 
 ## 1.3.7 (2026-11-04)
 
