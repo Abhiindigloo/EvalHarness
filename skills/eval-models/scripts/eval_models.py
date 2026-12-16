@@ -193,10 +193,11 @@ def recommend(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     passing = [r for r in rows if core.row_is_eligible(r)]
     # Rank by cost per passing call (cost per accepted result), not raw spend, so a cheap
     # model that fails often is not mistaken for a cheap solution.
-    priced = sorted((r for r in passing if r["cost_known"]),
-                    key=lambda r: (r["cost_per_pass_usd"] if r["cost_per_pass_usd"] is not None else float("inf"),
-                                   -r["pass_rate"]))
-    unpriced = [r["id"] for r in passing if not r["cost_known"]]
+    # A cost per passing attempt is needed to rank by it: an eligible model with no passing attempt
+    # (possible when the rules set no pass-rate floor above 0) has none, so it is listed as unknown cost.
+    priced = sorted((r for r in passing if r["cost_known"] and r["cost_per_pass_usd"] is not None),
+                    key=lambda r: (r["cost_per_pass_usd"], -r["pass_rate"]))
+    unpriced = [r["id"] for r in passing if not (r["cost_known"] and r["cost_per_pass_usd"] is not None)]
     return {
         "cheapest_passing": priced[0]["id"] if priced else None,
         "passing_unknown_cost": unpriced,

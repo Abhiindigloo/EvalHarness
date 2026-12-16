@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import http.client
 import ipaddress
 import json
-import statistics
 import math
 import os
 import re
+import statistics
 import time
 import unicodedata
 import urllib.error
@@ -176,7 +177,16 @@ def validate_base_url(url: str) -> str:
         raise ConfigError("base_url must use https (http is allowed only for localhost/loopback).")
     if parts.query or parts.fragment:
         raise ConfigError("base_url must not include a query string or fragment.")
-    return url.rstrip("/")
+    base = url.rstrip("/")
+    # Every provider adapter appends its own version path (/v1/..., /v1beta/...), so a base URL written
+    # in the common ".../v1" form would call ".../v1/v1/..." and return 404 on every request.
+    for suffix in ("/v1beta", "/v1"):
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    if not urllib.parse.urlsplit(base).hostname:
+        raise ConfigError(f"base_url has no host: {url!r}")
+    return base
 
 
 def number_in_range(value: Any, name: str, lo: float, hi: float) -> float:
@@ -346,7 +356,8 @@ EXAMPLE_STATUSES = ("pass", "fail", "mixed", "no_data")
 
 def results_schema_version(results: Any) -> int:
     """Return 1 or 2 for a results.json object written by eval_models.py; raise ConfigError otherwise."""
-    version = RESULTS_SCHEMAS.get(results.get("schema")) if isinstance(results, dict) else None
+    schema = results.get("schema") if isinstance(results, dict) else None
+    version = RESULTS_SCHEMAS.get(schema) if isinstance(schema, str) else None
     if version is None:
         raise ConfigError("results must be the full results.json object written by eval_models.py "
                           f"(\"schema\": \"{RESULTS_SCHEMA_V2}\" or \"{RESULTS_SCHEMA_V1}\").")
@@ -388,7 +399,8 @@ def example_fingerprint(text: str, checks: List[Dict[str, Any]], tags: List[str]
         "tags": sorted(tags),
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    # surrogatepass: json.loads accepts an escaped lone surrogate, and the fingerprint must not crash on it.
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def example_status(outcomes: List[bool]) -> str:
@@ -1029,7 +1041,7 @@ _SECRET_RES = [
 _CARD_RE = re.compile(r"(?<![\d.])\d(?:[ -]?\d){12,18}(?![\d.])")
 _AADHAAR_RE = re.compile(r"(?<![\d.])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\d.])")
 _PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b")
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _UPI_RE = re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}(?![\w.@-])")
 _MOBILE_RE = re.compile(r"(?<![\d+])(?:\+91[ -]?|91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)")
 
@@ -1186,12 +1198,14 @@ def _read_key(candidate: Candidate) -> Optional[str]:
 
 
 def _scrub(text: str, secret: Optional[str]) -> str:
-    text = text[:500]
-    return text.replace(secret, "[redacted]") if secret else text
+    # Redact first: truncating first could cut the secret in two and leave its first part in the message.
+    return (text.replace(secret, "[redacted]") if secret else text)[:500]
 
 
 def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: float,
                secret: Optional[str]) -> tuple:
+    """POST JSON and return (response object, retries, seconds the final attempt took). The time excludes
+    earlier failed attempts and the waits between them, so retries do not inflate reported latency."""
     data = json.dumps(body).encode("utf-8")
     retries = 0
     while True:
@@ -1199,12 +1213,17 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
         request.add_header("Content-Type", "application/json")
         for name, value in headers.items():
             request.add_unredirected_header(name, value)
+        attempt_started = time.perf_counter()
         try:
             with _OPENER.open(request, timeout=timeout) as response:
                 payload = response.read(MAX_RESPONSE_BYTES + 1)
+            elapsed = time.perf_counter() - attempt_started
             if len(payload) > MAX_RESPONSE_BYTES:
                 raise ModelCallError("Response exceeded the 10 MiB limit.")
-            return json.loads(payload.decode("utf-8")), retries
+            parsed = json.loads(payload.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ModelCallError("Provider returned JSON that is not an object.")
+            return parsed, retries, elapsed
         except urllib.error.HTTPError as exc:
             status = exc.code
             detail = _scrub(exc.read(2000).decode("utf-8", "replace"), secret)
@@ -1222,6 +1241,12 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
             raise ModelCallError(f"Network error: {_scrub(str(exc.reason), secret)}") from None
         except json.JSONDecodeError:
             raise ModelCallError("Provider returned non-JSON content.") from None
+        except (OSError, http.client.HTTPException) as exc:
+            # A timeout or dropped connection while reading the response is not wrapped in URLError.
+            detail = _scrub(f"{type(exc).__name__}: {exc}".rstrip(": "), secret)
+            raise ModelCallError(f"Network error: {detail}") from None
+        except ValueError:
+            raise ModelCallError("Provider returned content that is not valid UTF-8.") from None
 
 
 # --------------------------------------------------------------------------
@@ -1234,7 +1259,6 @@ def _int_or_none(value: Any) -> Optional[int]:
 def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallResult:
     """Send one prompt and return text, normalized usage, and latency."""
     key = _read_key(candidate)
-    started = time.perf_counter()
     if candidate.provider == "anthropic":
         body: Dict[str, Any] = {
             "model": candidate.model,
@@ -1246,7 +1270,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         if settings.temperature is not None:
             body["temperature"] = settings.temperature
         headers = {"x-api-key": key or "", "anthropic-version": ANTHROPIC_VERSION}
-        data, retries = _post_json(f"{candidate.base_url}/v1/messages", headers, body, settings.timeout_s, key)
+        data, retries, took = _post_json(f"{candidate.base_url}/v1/messages", headers, body, settings.timeout_s, key)
         blocks = data.get("content") if isinstance(data, dict) else None
         text = "".join(b.get("text", "") for b in blocks or [] if isinstance(b, dict) and b.get("type") == "text")
         u = data.get("usage") or {}
@@ -1264,7 +1288,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
             body["generationConfig"]["temperature"] = settings.temperature
         model_path = urllib.parse.quote(candidate.model, safe="")
         url = f"{candidate.base_url}/v1beta/models/{model_path}:generateContent"
-        data, retries = _post_json(url, {"x-goog-api-key": key or ""}, body, settings.timeout_s, key)
+        data, retries, took = _post_json(url, {"x-goog-api-key": key or ""}, body, settings.timeout_s, key)
         cands = data.get("candidates") or []
         first = cands[0] if cands and isinstance(cands[0], dict) else {}
         parts = (first.get("content") or {}).get("parts") or []
@@ -1287,7 +1311,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         if settings.temperature is not None:
             body["temperature"] = settings.temperature
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        data, retries = _post_json(f"{candidate.base_url}/v1/chat/completions", headers, body,
+        data, retries, took = _post_json(f"{candidate.base_url}/v1/chat/completions", headers, body,
                                    settings.timeout_s, key)
         choices = data.get("choices") or []
         first = choices[0] if choices and isinstance(choices[0], dict) else {}
@@ -1298,7 +1322,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         usage = Usage(None if prompt_tokens is None else max(prompt_tokens - cached, 0), cached,
                       _int_or_none(u.get("completion_tokens")))
         finish = first.get("finish_reason")
-    latency = (time.perf_counter() - started) * 1000
+    latency = took * 1000
     result = CallResult(text=text if isinstance(text, str) else "", usage=usage, latency_ms=latency,
                         retries=retries, raw_finish=finish if isinstance(finish, str) else None)
     if not usage.known:

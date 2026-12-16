@@ -16,6 +16,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,6 +82,18 @@ class MockProvider(BaseHTTPRequestHandler):
                 MockProvider.flaky_hits += 1
                 if MockProvider.flaky_hits == 1:
                     return self._send(429, {"error": "slow down"}, {"Retry-After": "0"})
+            if model == "wait1":
+                MockProvider.flaky_hits += 1
+                if MockProvider.flaky_hits == 1:
+                    return self._send(429, {"error": "slow down"}, {"Retry-After": "1"})
+            if model == "slow":
+                time.sleep(1.5)
+                try:
+                    return self._send(200, {"choices": []})
+                except OSError:
+                    return None  # the client gave up, as the test intends
+            if model == "listjson":
+                return self._send(200, ["not", "an", "object"])
             text = BAD if (model == "cheap" and "hard" in prompt) else GOOD
             cached = 40 if model == "strong" else 0
             return self._send(200, {
@@ -459,6 +472,10 @@ class EvidenceTest(unittest.TestCase):
     def test_fingerprint_stable_and_sensitive(self):
         checks = [{"type": "contains", "value": "a", "ignore_case": False}, {"type": "max_chars", "value": 9}]
         base = core.example_fingerprint("line one\nline two", checks, ["x", "y"])
+        # json.loads accepts an escaped lone surrogate; the fingerprint must not crash on it.
+        lone = json.loads('"a\\ud83d b"')
+        self.assertTrue(core.example_fingerprint(lone, [{"type": "contains", "value": lone, "ignore_case": False}], [])
+                        .startswith("sha256:"))
         self.assertEqual(base, core.example_fingerprint("  line one\r\nline two\n", list(reversed(checks)), ["y", "x"]))
         self.assertEqual(base, core.example_fingerprint("line one\nline two", checks, ["x", "y"]))
         self.assertNotEqual(base, core.example_fingerprint("line one\nline 2", checks, ["x", "y"]))
@@ -571,7 +588,7 @@ class EvidenceTest(unittest.TestCase):
     def test_schema_versions(self):
         self.assertEqual(core.results_schema_version({"schema": "model-finder-eval/1"}), 1)
         self.assertEqual(core.results_schema_version({"schema": "model-finder-eval/2"}), 2)
-        for bad in ({"schema": "model-finder-eval/3"}, {}, [], None):
+        for bad in ({"schema": "model-finder-eval/3"}, {}, [], None, {"schema": ["x"]}, {"schema": {"a": 1}}):
             with self.assertRaises(core.ConfigError):
                 core.results_schema_version(bad)
 
@@ -941,6 +958,34 @@ class RankingTest(unittest.TestCase):
         ]
         self.assertEqual(routemod.build_chain({"summary": rows}, None, False), (["small", "big"], []))
 
+    def test_eligible_without_a_passing_attempt_has_no_cost_rank(self):
+        # Rules with min_pass_rate 0 can make a model eligible with no pass: it has no cost per pass to rank by.
+        ok = {"status": "eligible", "reasons": []}
+        rows = [
+            {"id": "never", "eligibility": ok, "cost_known": True, "pass_rate": 0.0, "total_cost_usd": 0.001,
+             "cost_per_pass_usd": None},
+            {"id": "works", "eligibility": ok, "cost_known": True, "pass_rate": 0.9, "total_cost_usd": 0.09,
+             "cost_per_pass_usd": 0.01},
+        ]
+        rec = evalmod.recommend(rows)
+        self.assertEqual(rec["cheapest_passing"], "works")
+        self.assertEqual(rec["passing_unknown_cost"], ["never"])
+        self.assertEqual(routemod.build_chain({"summary": rows}, None, False), (["works"], []))
+        self.assertEqual(routemod.build_chain({"summary": rows}, None, True), (["works", "never"], []))
+
+    def test_null_eligibility_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "results.json").write_text(json.dumps({"schema": "model-finder-eval/2", "summary": []}))
+            (tmp / "rules.json").write_text("null")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = routemod.main(["--results", str(tmp / "results.json"), "--out", str(tmp / "out"),
+                                      "--eligibility", str(tmp / "rules.json")])
+            self.assertEqual(code, 2)
+            self.assertIn("not null", err.getvalue())  # rejected before the results are read
+            self.assertFalse((tmp / "out" / "routing.json").exists())
+
 
 def _valid_aadhaar() -> str:
     base = "23456789012"
@@ -1098,6 +1143,54 @@ class PackagingTest(unittest.TestCase):
         for rel in (".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json",
                     ".agents/plugins/marketplace.json"):
             self.assertEqual(json.loads((ROOT / rel).read_text())["plugins"][0]["name"], "model-finder")
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """Regressions for defects found in the repository review."""
+
+    def setUp(self):
+        MockProvider.flaky_hits = 0
+        os.environ["MF_TEST_KEY"] = SECRET
+
+    def _cand(self, url: str, model: str):
+        return core.validate_candidate({"id": model, "provider": "openai_compatible", "model": model,
+                                        "base_url": url, "api_key_env": "MF_TEST_KEY"}, 0)
+
+    def test_base_url_version_suffix_is_dropped(self):
+        for given in ("https://api.example.com/v1", "https://api.example.com/v1/",
+                      "https://api.example.com/v1beta"):
+            self.assertEqual(core.validate_base_url(given), "https://api.example.com", given)
+        self.assertEqual(core.validate_base_url("https://api.example.com/openai/v1"),
+                         "https://api.example.com/openai")
+        self.assertEqual(core.validate_base_url("https://api.example.com/v10"), "https://api.example.com/v10")
+
+    def test_scrub_redacts_before_truncating(self):
+        text = "x" * 490 + SECRET + " tail"
+        out = core._scrub(text, SECRET)
+        self.assertLessEqual(len(out), 500)
+        self.assertNotIn(SECRET[:8], out)
+
+    def test_timeout_and_bad_json_are_model_call_errors(self):
+        with MockServer() as srv:
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "slow"), "hi", core.Settings(max_output_tokens=50, timeout_s=0.3))
+            self.assertIn("Network error", str(ctx.exception))
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "listjson"), "hi", core.Settings(max_output_tokens=50, timeout_s=5))
+            self.assertIn("not an object", str(ctx.exception))
+
+    def test_latency_excludes_retry_wait(self):
+        with MockServer() as srv:
+            result = core.call_model(self._cand(srv.url, "wait1"), "hi",
+                                     core.Settings(max_output_tokens=50, timeout_s=5))
+        self.assertEqual(result.retries, 1)
+        self.assertLess(result.latency_ms, 900)
+
+    def test_email_scan_is_not_quadratic(self):
+        started = time.perf_counter()
+        self.assertEqual(core.detect_sensitive("a." * 40000), {})
+        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertEqual(core.detect_sensitive("write to " + "n" * 60 + "@example.com"), {"email": 1})
 
 
 if __name__ == "__main__":

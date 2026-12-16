@@ -33,6 +33,9 @@ Eligibility fixes from review.
 - **Latency limits count errors**: errored attempts (timeouts included) have no latency, so each row stores `latency_bounds_ms` (those attempts as 0 ms and as unbounded); a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between, instead of passing on the successful attempts alone.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
 - **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.
+- **Cost rank needs a pass**: a model that is eligible with no passing attempt (rules with `min_pass_rate: 0`) has no cost per pass, so it is listed under unknown cost and never becomes `cheapest_passing` or an automatic chain step.
+- **Sturdier inputs**: a `--eligibility` file holding `null` is rejected instead of silently using the stored rules; a non-string `schema` in a results file is a clear input error; an escaped lone surrogate in an example no longer crashes the fingerprint.
+- **Routing instructions**: `modelfinder_generate_routing` explains how to copy the standalone router and to pass the same `--eligibility` and `--chain` when regenerating with the CLI.
 
 README.
 
@@ -48,6 +51,13 @@ Rate-limited attempts ([#27](https://github.com/Abhiindigloo/EvalHarness/issues/
 - **Quota is not quality**: when a provider still answers HTTP 429 after the retries, the attempt is recorded with `error_kind: "rate_limited"` instead of as a plain error. It is not scored as a failure: it is left out of the pass rate and cost and counts as incomplete evidence, so eligibility comes out `unknown`, not `ineligible`, when those attempts could change the verdict.
 - **Counted separately**: `rate_limited` on each summary row, `rate_limited_attempts` in the evidence (also per tag), a Rate-limited column in `summary.md` and in `modelfinder_rank_eval_results`, a "Rate limits" section in `summary.md` with next steps, and a gap line in `modelfinder_evidence_report`.
 - **Compatibility**: version 1 results have no `error_kind`, so their errors still count as failures. Runs without rate limits give the same numbers as before. Quota-aware ranking and requests-per-day limits are not modelled.
+
+MCP input validation and metadata hygiene (Sealmark findings on 1.3.7, grade B).
+
+- **Schema-checked arguments**: every tool call is checked against the tool's declared input schema before any tool code runs, including nested objects and array items (required fields, types, enums, item counts, numeric ranges, patterns). A call that does not match is answered with an MCP error (`isError: true`) naming the argument, e.g. `examples[0]: missing required 'checks'`. Before, `modelfinder_create_eval_config` accepted an example with no `checks` and reported it only in its result.
+- **Server instructions** no longer mention `eval_models.py` by its identifier; they describe it as the eval-models skill's local script, so scanners do not read it as an MCP tool the server lacks.
+- **Tool metadata**: the `settings.system` hint no longer says "system prompt", a phrase MCP scanners flag as a possible tool-poisoning signal.
+- Local Sealmark 1.0.1 run after these changes: Protocol A (4/4), Effects A (2/2).
 
 ## 1.3.7 (2026-11-04)
 
