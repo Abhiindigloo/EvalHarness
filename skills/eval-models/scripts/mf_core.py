@@ -326,39 +326,34 @@ _REPEAT_OPS = {_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT} | ({_sre_c.POSSESSIVE_REPEA
                                                          if hasattr(_sre_c, "POSSESSIVE_REPEAT") else set())
 
 
-def _has_huge_nested_repeat(items: Any, inside: bool = False) -> bool:
-    """A repeat with a fixed upper count over _MAX_NESTED_REPEAT that contains another repeat, such as (a*){100000}.
+def _variable_under_count(items: Any, multiplier: int = 1) -> bool:
+    """True if a variable-width part sits inside fixed repeat counts whose product exceeds _MAX_NESTED_REPEAT.
 
-    Such a pattern can be too slow to try even on a two-character probe, so it is rejected without running it.
-    Unbounded repeats such as (a+)+ grow with the reply's length, which the probe measures safely."""
+    For example (a*){101} or ((a*){100}){100}: the work for even a one-character reply multiplies with those
+    counts, so such a pattern cannot be probed safely and is rejected without running it. Fixed-width
+    repetition such as (a{2}){500} matches one way only and is kept. Unbounded repeats such as (a+)+ grow with
+    the reply's length instead, which the probe measures safely."""
     for op, av in items:
         if op in _REPEAT_OPS:
-            _low, high, sub = av
-            huge = high != _sre_c.MAXREPEAT and high > _MAX_NESTED_REPEAT  # unbounded ones are probed instead
-            if (huge and _contains_repeat(sub)) or _has_huge_nested_repeat(sub, True):
+            low, high, sub = av
+            body_low, body_high = sub.getwidth()
+            if (low != high or body_low != body_high) and multiplier > _MAX_NESTED_REPEAT:
                 return True
-        elif op is _sre_c.SUBPATTERN:
-            if _has_huge_nested_repeat(av[-1], inside):
+            inner = multiplier if high == _sre_c.MAXREPEAT else min(multiplier * max(high, 1), 10 ** 9)
+            if _variable_under_count(sub, inner):
                 return True
         elif op is _sre_c.BRANCH:
-            if any(_has_huge_nested_repeat(alt, inside) for alt in av[1]):
+            alternatives = av[1]
+            if multiplier > _MAX_NESTED_REPEAT and len({alt.getwidth() for alt in alternatives}) > 1:
                 return True
-        elif op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT) or op is getattr(_sre_c, "ATOMIC_GROUP", None):
-            if _has_huge_nested_repeat(av[-1], inside):
+            if any(_variable_under_count(alt, multiplier) for alt in alternatives):
                 return True
-    return False
-
-
-def _contains_repeat(items: Any) -> bool:
-    for op, av in items:
-        if op in _REPEAT_OPS:
-            return True
-        if op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT) \
-                or op is getattr(_sre_c, "ATOMIC_GROUP", None):
-            if _contains_repeat(av[-1]):
+        elif op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT):
+            if _variable_under_count(av[-1], multiplier):
                 return True
-        elif op is _sre_c.BRANCH and any(_contains_repeat(alt) for alt in av[1]):
-            return True
+        elif op is getattr(_sre_c, "ATOMIC_GROUP", None):
+            if _variable_under_count(av, multiplier):
+                return True
     return False
 
 
@@ -366,15 +361,15 @@ def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
     """True if the regex can take exponential time on some replies, judged on short probes.
 
     Python's `re` has no timeout, so a pattern such as (a+)+$ can hang a run, the router or the MCP server on
-    one unlucky reply. A repeat with a fixed count over a hundred that wraps another repeat is rejected
-    without running it. Otherwise each probe is a run of one character the pattern uses (plus a few
+    one unlucky reply. A variable-width part inside fixed repeat counts that multiply past a hundred, such
+    as (a*){101}, is rejected without running it (fixed-width repetition such as (a{2}){500} is kept). Otherwise each probe is a run of one character the pattern uses (plus a few
     common ones) ending in a character that forces a failed match, tried at lengths 1, 2, 3 and so on. The
     probe stops at the first length that takes over a millisecond, so a bad pattern costs at most one
     growth step past that; if the time grew more than sixfold over the last 6 characters, the pattern is
     rejected. Over 6 characters even slow exponential growth, such as (a|aa)+, is about 17-fold, while cubic
     growth at these lengths is under 3-fold; linear patterns never reach a millisecond here."""
     try:
-        if _has_huge_nested_repeat(_sre_parse.parse(compiled.pattern, compiled.flags)):
+        if _variable_under_count(_sre_parse.parse(compiled.pattern, compiled.flags)):
             return True
     except Exception:  # the parser is internal; never block a pattern re.compile accepted on its account
         pass
