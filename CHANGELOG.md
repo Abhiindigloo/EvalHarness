@@ -29,6 +29,8 @@ Step 3 of 1.4.0: coverage and evidence report.
 
 Eligibility fixes from review.
 
+- **Regex checks cannot hang**: a regex check or guard whose matching time grows exponentially (nested or overlapping repeats such as `(a+)+$` or `(a|a)*$`) is rejected when the config, guards or `modelfinder_check_output` call is validated. Simple patterns are accepted at once; a pattern in which a repeat wraps another repeat, an alternation, a lookaround or a backreference is probed in a separate Python process with a 3-second limit, so the check itself can never hang. Because a probe is a sample, matching is time-limited too: such a pattern runs in a separate process stopped after 2 seconds, and a reply that hits the limit fails the check (the router escalates), so `^prefix(a+)+$` cannot hang a run either. Before, one such pattern could stall an eval run, the router or the MCP server on an unlucky reply. Found in a QA pass on 1.3.7.
+- **Empty page label**: an `offset` past the end of an MCP list now says "Showing none of N" instead of "Showing 0-10000 of N".
 - **Pass-rate floor kept**: rules that set no pass-rate rule (for example only `max_p95_ms`) keep an explicitly set `pass_threshold` as `min_pass_rate`; with neither, the rules are rejected, so the floor is always one you chose (the 1.0 default is never a hidden floor). A rule set that still checks nothing, such as `{"require": []}` with no threshold, is rejected.
 - **Latency limits count errors**: errored attempts (timeouts included) have no latency, so each row stores `latency_bounds_ms` (those attempts as 0 ms and as unbounded); a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between, instead of passing on the successful attempts alone.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
@@ -39,6 +41,7 @@ Eligibility fixes from review.
 
 README.
 
+- **Demo and beginner docs**: a one-minute demo video (`assets/demo/`, GIF in the README, MP4 linked) recorded from one real session; [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for first-time users (install, first questions, the paid step, terms, troubleshooting); [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) with the real output of every step from audit to router. All run against local mock models with synthetic prices; `docs/scripts/` re-creates them.
 - **See it**: four gallery images (rank, audit, evaluate, route) rendered from Model Finder 1.4.0's own tool output on synthetic results, in `assets/gallery/`.
 - **What's new in 1.4.0** section, a Migrate step in the flow diagram, an `eligibility` example in Quick start, and the tool count corrected to eleven.
 

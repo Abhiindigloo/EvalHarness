@@ -358,6 +358,16 @@ class McpProtocolTest(unittest.TestCase):
 
             chk = result_json(c.call("modelfinder_check_output", {"text": "not json", "checks": [{"type": "json_keys", "keys": ["a"]}]}))
             self.assertFalse(chk["passed"])
+            started = time.monotonic()
+            redos = c.call("modelfinder_check_output", {"text": "a" * 30 + "!", "checks": [{"type": "regex", "pattern": "(a+)+$"}]})
+            self.assertTrue(redos["isError"])
+            self.assertIn("exponential time", redos["content"][0]["text"])
+            self.assertLess(time.monotonic() - started, 5.0)  # answered at once, not after the regex ran
+            started = time.monotonic()
+            late = result_json(c.call("modelfinder_check_output", {"text": "prefix" + "a" * 30 + "!",
+                                                                   "checks": [{"type": "regex", "pattern": "^prefix(a+)+$"}]}))
+            self.assertFalse(late["passed"])  # stopped at the time limit; the server stays responsive
+            self.assertLess(time.monotonic() - started, 6.0)
 
             cand = {"id": "c1", "provider": "anthropic", "model": "claude-test", "api_key_env": "ANTHROPIC_API_KEY",
                     "price_per_million": None}
@@ -511,6 +521,8 @@ class McpProtocolTest(unittest.TestCase):
             page2 = result_json(c.call("modelfinder_audit_models", {"limit": 2, "offset": page1["pagination"]["next_offset"]}))
             self.assertFalse({m["id"] for m in page1["models"]} & {m["id"] for m in page2["models"]})
             total = page1["pagination"]["total"]
+            past = c.call("modelfinder_audit_models", {"offset": 10_000})
+            self.assertIn(f"Showing none of {total}: offset 10000 is past the end.", past["content"][0]["text"])
             self.assertEqual(page1["pagination"]["count"] + page2["pagination"]["count"] + max(0, total - 4), total)
             openai_only = result_json(c.call("modelfinder_audit_models", {"provider_family": "openai"}))
             self.assertTrue(openai_only["models"] and all(m["provider_family"] == "openai" for m in openai_only["models"]))
@@ -705,6 +717,26 @@ class RepoScanTest(unittest.TestCase):
         (self.repo / "app" / "paged.py").write_text('A = 1\x0cB = 2\u2028C = 3\nMODEL = "gpt-4.1-mini"\n')
         models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
         self.assertIn("app/paged.py:2", models["gpt-4.1-mini"]["locations"])
+
+    def test_unreadable_one_line_notebook_keeps_code_before_markdown(self):
+        # A notebook saved on one line and cut off inside a later markdown cell: the code cell before it counts.
+        (self.repo / "cut.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": ["MODEL = \\"gpt-4o\\"\\n"], "outputs": '
+            '[{"text": ["\\"claude-haiku-4-5\\""]}]}, {"cell_type": "markdown", "source": ["Try \\"grok-4\\"')
+        located = {m["id"] for m in scan.audit_models(self.repo)["models"]
+                   if any(l.startswith("cut.ipynb:") for l in m["locations"])}
+        self.assertEqual(located, {"gpt-4o"})
+
+    def test_lone_carriage_returns_end_lines(self):
+        # Old Mac line endings: each lone "\r" ends a line, for numbering, imports and the long-line limit.
+        (self.repo / "app" / "mac.py").write_bytes(b'x = 1\rimport anthropic\rMODEL = "claude-sonnet-4-5"\r')
+        (self.repo / "app" / "big.py").write_bytes(b'x = 1\r' * 1000 + b'BIG = "gpt-4.1-nano"\r')
+        audit = scan.audit_models(self.repo)
+        models = {m["id"]: m for m in audit["models"]}
+        sdks = {s["name"]: s for s in audit["sdks"]}
+        self.assertIn("app/mac.py:3", models["claude-sonnet-4-5"]["locations"])
+        self.assertIn("app/mac.py:2", sdks["anthropic"]["locations"])
+        self.assertEqual(models["gpt-4.1-nano"]["locations"], ["app/big.py:1001"])
 
     def test_notebooks_are_read_as_code(self):
         cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],

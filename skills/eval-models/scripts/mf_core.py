@@ -16,6 +16,7 @@ copies drift apart (see tests/test_all.py).
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -24,6 +25,8 @@ import math
 import os
 import re
 import statistics
+import subprocess
+import sys
 import time
 import unicodedata
 import urllib.error
@@ -311,6 +314,143 @@ def validate_settings(raw: Any) -> Settings:
     )
 
 
+
+REGEX_PROBE_TIMEOUT_S = 3.0
+
+try:  # the regex parser moved in Python 3.11; importing the old name there only adds a warning
+    import re._constants as _sre_c  # type: ignore[import-not-found]
+    import re._parser as _sre_parse  # type: ignore[import-not-found]
+except ImportError:  # Python 3.9-3.10
+    import sre_constants as _sre_c  # type: ignore[no-redef]
+    import sre_parse as _sre_parse  # type: ignore[no-redef]
+
+_REPEAT_OPS = {_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT} | ({_sre_c.POSSESSIVE_REPEAT}
+                                                         if hasattr(_sre_c, "POSSESSIVE_REPEAT") else set())
+_NESTED_PARTS = {_sre_c.BRANCH, _sre_c.ASSERT, _sre_c.ASSERT_NOT, _sre_c.GROUPREF, _sre_c.GROUPREF_EXISTS} \
+    | _REPEAT_OPS
+
+
+def _children(op: Any, av: Any) -> List[Any]:
+    """The sub-patterns directly inside one parsed node."""
+    if op in _REPEAT_OPS:
+        return [av[2]]
+    if op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT):
+        return [av[-1]]
+    if op is _sre_c.BRANCH:
+        return list(av[1])
+    if op is _sre_c.GROUPREF_EXISTS:
+        return [p for p in av[1:] if p is not None]
+    if op is getattr(_sre_c, "ATOMIC_GROUP", None):
+        return [av]
+    return []
+
+
+def _has_part(items: Any, ops: Any) -> bool:
+    return any(op in ops or any(_has_part(child, ops) for child in _children(op, av)) for op, av in items)
+
+
+def _repeats_a_complex_part(items: Any) -> bool:
+    """True if some repeat wraps another repeat, an alternation, a lookaround or a backreference.
+
+    Only such patterns can backtrack exponentially: (a+)+, (a|aa)*, (?:(?=a)|(?=a)){100}. A pattern without
+    one, such as ^INV-\\d+$ or "category":\\s*"(billing|refund)", matches in time bounded by the reply's length."""
+    for op, av in items:
+        if op in _REPEAT_OPS and av[1] > 1 and _has_part(av[2], _NESTED_PARTS):
+            return True
+        if any(_repeats_a_complex_part(child) for child in _children(op, av)):
+            return True
+    return False
+
+
+# Runs in a separate Python process, so a pathological pattern can be stopped by a timeout: Python's re cannot
+# be interrupted from inside the process. Prints "slow" if the match time grows exponentially with the length
+# of a run of one character the pattern uses (or a common one), ending in a character that forces a failed
+# match; "ok" otherwise. Over 6 characters even slow exponential growth such as (a|aa)+ is about 17-fold,
+# while cubic growth at these lengths is under 3-fold.
+_PROBE_SCRIPT = """
+import json, re, sys, time
+pattern, flags = json.loads(sys.stdin.read())
+rx = re.compile(pattern, flags)
+def took(text):
+    started = time.perf_counter()
+    rx.search(text)
+    return time.perf_counter() - started
+chars = {c for c in pattern if c.isalnum() or c in " _-.,:;/@#"} | set("ax0 -.")
+for char in sorted(chars)[:40]:
+    for tail in ("!", "\\n"):
+        times = []
+        for length in range(1, 23):
+            spent = took(char * length + tail)
+            if spent > 0.001:
+                spent = min(spent, took(char * length + tail))
+            if spent > 0.001:
+                before = times[-6] if len(times) >= 6 else (times[0] if times else 0.0)
+                if spent > 6 * max(before, 1e-5):
+                    print("slow")
+                    sys.exit(0)
+                break
+            times.append(spent)
+print("ok")
+"""
+
+
+REGEX_MATCH_TIMEOUT_S = 2.0
+_MATCH_SCRIPT = "import json, re, sys\npattern, text = json.loads(sys.stdin.read())\n" \
+                "print('1' if re.search(pattern, text) else '0')\n"
+
+
+@functools.lru_cache(maxsize=256)
+def regex_is_simple(pattern: str) -> bool:
+    """True if no repeat in the pattern wraps another repeat, an alternation, a lookaround or a backreference.
+
+    Only patterns that are not simple can backtrack exponentially, so only they need a time limit."""
+    try:
+        return not _repeats_a_complex_part(_sre_parse.parse(pattern))
+    except Exception:  # the parser is internal; treat a pattern it cannot read as not simple
+        return False
+
+
+def regex_search(pattern: str, text: str) -> Optional[bool]:
+    """re.search with a time limit: True or False, or None if it did not finish within REGEX_MATCH_TIMEOUT_S.
+
+    Python's re cannot be interrupted, and no check of the pattern alone can prove it safe for every reply
+    (^prefix(a+)+$ only backtracks after its prefix). So a simple pattern runs here, and any other runs in a
+    separate Python process that is stopped at the time limit."""
+    if regex_is_simple(pattern):
+        return re.search(pattern, text) is not None
+    try:
+        proc = subprocess.run([sys.executable or "python3", "-I", "-S", "-c", _MATCH_SCRIPT],
+                              input=json.dumps([pattern, text]), capture_output=True, text=True,
+                              timeout=REGEX_MATCH_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    answer = proc.stdout.strip()
+    return None if proc.returncode or answer not in ("0", "1") else answer == "1"
+
+
+def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
+    """True if the regex shows exponential backtracking on short probes, or the probe cannot finish.
+
+    This gives early feedback when a config or guard is validated. It is a sample, not a proof (a pattern can
+    backtrack only after a prefix the probe does not contain), so matching itself is also time-limited: see
+    regex_search.
+
+    Python's re has no timeout, so a pattern such as (a+)+$ could hang a run, the router or the MCP server on
+    one unlucky reply. A pattern in which no repeat wraps another repeat, an alternation, a lookaround or a
+    backreference is accepted at once. Any other pattern is probed in a separate Python process with a hard
+    time limit (REGEX_PROBE_TIMEOUT_S): it is rejected if its match time grows exponentially on short inputs,
+    if the probe does not finish in time, or if the probe cannot be run."""
+    if regex_is_simple(compiled.pattern):
+        return False
+    try:
+        proc = subprocess.run([sys.executable or "python3", "-I", "-S", "-c", _PROBE_SCRIPT],
+                              input=json.dumps([compiled.pattern, compiled.flags]), capture_output=True,
+                              text=True, timeout=REGEX_PROBE_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return True
+    return proc.returncode != 0 or proc.stdout.strip() != "ok"
+
+
 def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dict[str, Any]]:
     if not isinstance(raw, list) or (not raw and not allow_empty) or len(raw) > 50:
         raise ConfigError(f"{where}: 'checks' must be a list of 1-50 checks.")
@@ -330,9 +470,13 @@ def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dic
             if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN_CHARS:
                 raise ConfigError(f"{loc}: 'pattern' must be a string up to {MAX_PATTERN_CHARS} chars.")
             try:
-                re.compile(pattern)
+                compiled = re.compile(pattern)
             except re.error as exc:
                 raise ConfigError(f"{loc}: invalid regex ({exc}).") from None
+            if regex_backtracks(compiled):
+                raise ConfigError(f"{loc}: this regex can take exponential time on some replies (nested or "
+                                  "overlapping repeats such as (a+)+ or (a|a)*), or could not be checked in "
+                                  f"{REGEX_PROBE_TIMEOUT_S:g} s. Rewrite it without them.")
             out.append({"type": kind, "pattern": pattern})
         elif kind == "json_keys":
             keys = check.get("keys")
@@ -1005,7 +1149,11 @@ def run_checks(text: str, checks: List[Dict[str, Any]]) -> List[str]:
             elif kind == "exact" and subject.strip() != value.strip():
                 failures.append("not an exact match")
         elif kind == "regex":
-            if not re.search(check["pattern"], text[:MAX_REGEX_SUBJECT_CHARS]):
+            found = regex_search(check["pattern"], text[:MAX_REGEX_SUBJECT_CHARS])
+            if found is None:
+                failures.append(f"/{check['pattern']}/ did not finish within {REGEX_MATCH_TIMEOUT_S:g} s "
+                                "(counted as a failure)")
+            elif not found:
                 failures.append(f"no match for /{check['pattern']}/")
         elif kind == "json_keys":
             try:

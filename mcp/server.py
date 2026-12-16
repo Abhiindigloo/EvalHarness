@@ -466,7 +466,10 @@ def _code(text: str, lang: str = "") -> str:
 
 
 def _more(p: Dict[str, Any]) -> str:
-    shown = f"Showing {p['offset'] + 1 if p['count'] else 0}-{p['offset'] + p['count']} of {p['total']}."
+    if not p["count"] and p["total"]:
+        shown = f"Showing none of {p['total']}: offset {p['offset']} is past the end."
+    else:
+        shown = f"Showing {p['offset'] + 1 if p['count'] else 0}-{p['offset'] + p['count']} of {p['total']}."
     return shown + (f" Call again with offset={p['next_offset']} for more." if p["has_more"] else "")
 
 
