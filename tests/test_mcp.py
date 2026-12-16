@@ -468,6 +468,51 @@ class RepoScanTest(unittest.TestCase):
                 scan.extract_examples(self.repo, bad)
 
 
+    def test_file_cap_counts_only_files_the_scan_reads(self):
+        for i in range(30):
+            (self.repo / f"asset{i}.png").write_bytes(b"x")
+        old = scan.MAX_FILES
+        scan.MAX_FILES = 15
+        try:
+            audit = scan.audit_models(self.repo)
+        finally:
+            scan.MAX_FILES = old
+        self.assertFalse(audit["truncated"])
+        self.assertIn("gpt-4o-mini", {m["id"] for m in audit["models"]})
+
+    def test_notebooks_are_read_as_code(self):
+        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n']}
+        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell]}, indent=1))
+        audit = scan.audit_models(self.repo)
+        models = {m["id"]: m for m in audit["models"]}
+        self.assertIn("gpt-4o", models)
+        self.assertTrue(any(l.startswith("nb.ipynb:") for l in models["gpt-4o"]["locations"]))
+        self.assertIn("python import", {s["name"]: s for s in audit["sdks"]}["openai"]["found_as"])
+
+    def test_truncated_scan_is_reported_and_bad_results_do_not_stop_the_server(self):
+        client = StdioClient(self.repo, {"MODEL_FINDER_ROOT": str(self.repo)})
+        try:
+            client.initialize()
+            bad = sample_results()
+            bad["summary"][0]["median_latency_ms"] = "120"
+            reply = client.call("modelfinder_rank_eval_results", {"results": bad})
+            self.assertTrue(reply["isError"])
+            ok = client.call("modelfinder_rank_eval_results", {"results": sample_results()})
+            self.assertFalse(ok["isError"])
+        finally:
+            client.close()
+        code = ("import sys, importlib.util\n"
+                "spec = importlib.util.spec_from_file_location('srv', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+                "page = {'offset': 0, 'count': 0, 'total': 0, 'has_more': False}\n"
+                "r = {'root': 'x', 'models': [], 'sdks': [], 'skipped': {}, 'truncated': True,\n"
+                "     'files_scanned': 0, 'pagination': page, 'notes': []}\n"
+                "print(m.md_audit(r))\n")
+        proc = subprocess.run([sys.executable, "-I", "-c", code, str(SERVER)], capture_output=True, text=True,
+                              timeout=30)
+        self.assertIn("Scan incomplete", proc.stdout, proc.stderr)
+
+
 class HelpersTest(unittest.TestCase):
     def test_monthly_cost(self):
         r = core.estimate_monthly_cost(1000, 2000, 500, 3.0, 15.0, cached_fraction=0.5, cached_input_price=0.3)
