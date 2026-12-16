@@ -282,6 +282,14 @@ class EndToEndTest(unittest.TestCase):
                              ["eligibility"]["status"], "unknown")
             with self.assertRaises(core.ConfigError):
                 core.evidence_report(results, None, ["missing-id"])
+            # Records stripped but per-model evidence kept: example rules still get known verdicts, and the note
+            # says where the figures come from instead of calling them unknown.
+            no_records = dict(results, records=[])
+            kept = core.evidence_report(no_records, {"min_example_pass_rate": 0.5})
+            self.assertTrue(any("come from the evidence stored" in n for n in kept["notes"]))
+            self.assertFalse(any("are unknown" in n for n in kept["notes"]))
+            self.assertEqual({c["id"]: c["eligibility"]["status"] for c in kept["candidates"]}["cheap"], "eligible")
+
             # All-untagged run: the "untagged" group survives in the report (and its markdown).
             plain = dict(results, examples=[dict(e, tags=[]) for e in results["examples"]],
                          summary=[dict(r, evidence=core.example_evidence(results["records"], r["id"],
