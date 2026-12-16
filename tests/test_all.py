@@ -178,14 +178,15 @@ class ChecksTest(unittest.TestCase):
 
     def test_backtracking_regex_is_rejected(self):
         # Python's re has no timeout: a pattern like (a+)+$ could hang a run, the router or the MCP server.
-        for pattern in (r"(a+)+$", r"(a|a)*$", r"(a*)*$", r"(\w+\s?)+$", r"^(x+x+)+y$", r"(\d+)+$", r"^(a|aa)+$"):
+        for pattern in (r"(a+)+$", r"(a|a)*$", r"(a*)*$", r"(\w+\s?)+$", r"^(x+x+)+y$", r"(\d+)+$", r"^(a|aa)+$",
+                        r"(a*){100}$", r"(a*){99999}$"):  # the last two would hang a probe that ran them naively
             started = time.monotonic()
             with self.assertRaisesRegex(core.ConfigError, "exponential time"):
                 core.validate_checks([{"type": "regex", "pattern": pattern}], "t")
             self.assertLess(time.monotonic() - started, 2.0, pattern)
         for pattern in (r"^INV-\d+$", r'"category":\s*"(billing|refund|bug|other)"', r"\d{4}-\d{2}-\d{2}",
                         r"(yes|no)+", r"^[A-Z][a-z]+( [A-Z][a-z]+)*$", r"^\s*\{.*\}\s*$", r"^(\d+,)*\d+$",
-                        r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}"):
+                        r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", r"^([a-z0-9-]+\.)+[a-z]{2,}$", r"(\d{1,3}\.){3}\d{1,3}"):
             self.assertEqual(core.validate_checks([{"type": "regex", "pattern": pattern}], "t")[0]["pattern"], pattern)
 
 

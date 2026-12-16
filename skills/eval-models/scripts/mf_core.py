@@ -313,27 +313,85 @@ def validate_settings(raw: Any) -> Settings:
 
 
 _PROBE_BASE_CHARS = ("a", "x", "0", " ", "-", ".")
+_MAX_NESTED_REPEAT = 100
+
+try:  # the regex parser moved in Python 3.11; importing the old name there only adds a warning
+    import re._constants as _sre_c  # type: ignore[import-not-found]
+    import re._parser as _sre_parse  # type: ignore[import-not-found]
+except ImportError:  # Python 3.9-3.10
+    import sre_constants as _sre_c  # type: ignore[no-redef]
+    import sre_parse as _sre_parse  # type: ignore[no-redef]
+
+_REPEAT_OPS = {_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT} | ({_sre_c.POSSESSIVE_REPEAT}
+                                                         if hasattr(_sre_c, "POSSESSIVE_REPEAT") else set())
+
+
+def _has_huge_nested_repeat(items: Any, inside: bool = False) -> bool:
+    """A repeat with a fixed upper count over _MAX_NESTED_REPEAT that contains another repeat, such as (a*){100000}.
+
+    Such a pattern can be too slow to try even on a two-character probe, so it is rejected without running it.
+    Unbounded repeats such as (a+)+ grow with the reply's length, which the probe measures safely."""
+    for op, av in items:
+        if op in _REPEAT_OPS:
+            _low, high, sub = av
+            huge = high != _sre_c.MAXREPEAT and high > _MAX_NESTED_REPEAT  # unbounded ones are probed instead
+            if (huge and _contains_repeat(sub)) or _has_huge_nested_repeat(sub, True):
+                return True
+        elif op is _sre_c.SUBPATTERN:
+            if _has_huge_nested_repeat(av[-1], inside):
+                return True
+        elif op is _sre_c.BRANCH:
+            if any(_has_huge_nested_repeat(alt, inside) for alt in av[1]):
+                return True
+        elif op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT) or op is getattr(_sre_c, "ATOMIC_GROUP", None):
+            if _has_huge_nested_repeat(av[-1], inside):
+                return True
+    return False
+
+
+def _contains_repeat(items: Any) -> bool:
+    for op, av in items:
+        if op in _REPEAT_OPS:
+            return True
+        if op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT) \
+                or op is getattr(_sre_c, "ATOMIC_GROUP", None):
+            if _contains_repeat(av[-1]):
+                return True
+        elif op is _sre_c.BRANCH and any(_contains_repeat(alt) for alt in av[1]):
+            return True
+    return False
 
 
 def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
-    """True if the regex shows catastrophic backtracking on a short probe.
+    """True if the regex can take exponential time on some replies, judged on short probes.
 
     Python's `re` has no timeout, so a pattern such as (a+)+$ can hang a run, the router or the MCP server on
-    one unlucky reply. Each probe is a run of one character the pattern uses (plus a few common ones) ending
-    in a character that forces a failed match. A pattern whose time grows exponentially with the run's length
-    is rejected; one that grows linearly or polynomially passes. The probes are short, so even a bad pattern
-    costs only milliseconds here."""
+    one unlucky reply. A repeat with a fixed count over a hundred that wraps another repeat is rejected
+    without running it. Otherwise each probe is a run of one character the pattern uses (plus a few
+    common ones) ending in a character that forces a failed match, tried at lengths 1, 2, 3 and so on. The
+    probe stops at the first length that takes over a millisecond, so a bad pattern costs at most one
+    growth step past that; if the time grew more than sixfold over the last 6 characters, the pattern is
+    rejected. Over 6 characters even slow exponential growth, such as (a|aa)+, is about 17-fold, while cubic
+    growth at these lengths is under 3-fold; linear patterns never reach a millisecond here."""
+    try:
+        if _has_huge_nested_repeat(_sre_parse.parse(compiled.pattern, compiled.flags)):
+            return True
+    except Exception:  # the parser is internal; never block a pattern re.compile accepted on its account
+        pass
     chars = {c for c in compiled.pattern if c.isalnum() or c in " _-.,:;/@#"} | set(_PROBE_BASE_CHARS)
     for char in sorted(chars)[:40]:
         for tail in ("!", "\n"):
-            previous = None
-            for length in (10, 14, 18, 22):
-                took = min(_time_search(compiled, char * length + tail) for _ in range(2))
-                if took > 0.001:  # slow enough to judge the growth from the run 4 characters shorter
-                    if previous is not None and took > 6 * max(previous, 1e-5):
+            times: List[float] = []
+            for length in range(1, 23):
+                took = _time_search(compiled, char * length + tail)
+                if took > 0.001:
+                    took = min(took, _time_search(compiled, char * length + tail))  # a pause, not the pattern?
+                if took > 0.001:
+                    before = times[-6] if len(times) >= 6 else times[0] if times else 0.0
+                    if took > 6 * max(before, 1e-5):
                         return True
                     break
-                previous = took
+                times.append(took)
     return False
 
 
