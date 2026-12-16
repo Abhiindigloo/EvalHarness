@@ -567,8 +567,8 @@ _CANDIDATE = {"type": "object", "required": ["id", "provider", "model"], "proper
     "provider": {"type": "string", "enum": list(core.PROVIDERS),
                  "description": "API format. Use openai_compatible for OpenRouter, Ollama, vLLM or gateways."},
     "model": {"type": "string", "description": "Exact provider model ID, verified from official docs."},
-    "api_key_env": {"type": "string", "description": "Name of the environment variable holding the key, never the key."},
-    "base_url": {"type": "string", "description": "HTTPS endpoint (http only for localhost). Required for openai_compatible."},
+    "api_key_env": {"type": ["string", "null"], "description": "Name of the environment variable holding the key, never the key."},
+    "base_url": {"type": ["string", "null"], "description": "HTTPS endpoint (http only for localhost). Required for openai_compatible."},
     "price_per_million": {"type": ["object", "null"], "description": "{input, output, cached_input?, source, checked} "
                           "in USD per million tokens from the official pricing page, or null if not verified."}}}
 _RESULTS = {"type": "object", "description": "The full results.json object written by eval_models.py."}

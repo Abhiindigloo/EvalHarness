@@ -366,6 +366,15 @@ class McpProtocolTest(unittest.TestCase):
             self.assertEqual(created["required_env_vars"], ["ANTHROPIC_API_KEY"])
             self.assertEqual(created["unpriced_candidates"], ["c1"])
             self.assertEqual(created["data_protection"]["run_verdict"], "clear")
+            # results.json writes a candidate's unset fields as null; such candidates can be passed back in.
+            from_results = [dict(cand, base_url=None),
+                            {"id": "local", "provider": "openai_compatible", "model": "m", "api_key_env": None,
+                             "base_url": "http://localhost:8000/v1", "price_per_million": None}]
+            again = c.call("modelfinder_create_eval_config", {
+                "candidates": from_results,
+                "examples": [{"input": "hi", "checks": [{"type": "contains", "value": "hi"}]}]})
+            self.assertFalse(again["isError"], again["content"][0]["text"])
+            self.assertTrue(result_json(again)["valid"], result_json(again).get("error"))
 
             cfg = dict(created["config"])
             cfg["examples"] = [{"id": "e2", "input": "Customer email raj@example.com wants a refund",
