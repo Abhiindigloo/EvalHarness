@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -638,6 +639,26 @@ class RepoScanTest(unittest.TestCase):
         expected = next(n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l)
         models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
         self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{expected}"])
+
+    def test_notebook_locations_skip_same_text_elsewhere(self):
+        same = 'MODEL = "gpt-4o"\n'
+        cells = [{"cell_type": "markdown", "source": [same]},
+                 {"cell_type": "code", "outputs": [{"text": [same]}], "source": [same]},
+                 {"cell_type": "code", "source": ["import os\n", same]}]
+        text = json.dumps({"cells": cells}, indent=1)   # key order as written: outputs before source
+        (self.repo / "nb.ipynb").write_text(text)
+        hits = [n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l]
+        self.assertEqual(len(hits), 4)                   # markdown, output, code, code
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{hits[2]}", f"nb.ipynb:{hits[3]}"])
+
+    def test_compact_notebook_is_located_in_one_pass(self):
+        source = [f"v{i} = {i}\n" for i in range(30_000)] + ['MODEL = "gpt-4o"\n']
+        text = json.dumps({"cells": [{"cell_type": "code", "source": source}]})  # one physical line
+        started = time.monotonic()
+        lines = scan._notebook_code_lines(text)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(lines[-1], (1, 'MODEL = "gpt-4o"'))
 
     def test_unreadable_notebook_is_still_scanned(self):
         (self.repo / "conflict.ipynb").write_text(
