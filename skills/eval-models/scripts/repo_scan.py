@@ -19,6 +19,7 @@ Privacy and safety:
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -176,14 +177,19 @@ def _add(store: Dict[str, Dict[str, Any]], key: str, location: str, kind: Option
 
 
 _NOTEBOOK_SEARCH_MISSES = 50
+_SOURCE_KEY_RE = re.compile(r'(?<!\\)"source"\s*:')
 
 
-def _locate(needles: List[str], physical: List[str], start: int) -> Optional[int]:
-    """Index of the first physical line at or after `start` that contains any of `needles`."""
-    for i in range(start, len(physical)):
-        if any(n in physical[i] for n in needles):
-            return i
-    return None
+def _find_from(text: str, line: str, pos: int) -> Tuple[int, int]:
+    """(start, end) of the first place at or after `pos` where `line` sits in the file as JSON string
+    content, or (-1, pos)."""
+    best = -1
+    end = pos
+    for needle in {json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1]}:
+        at = text.find(needle, pos)
+        if at != -1 and (best == -1 or at < best):
+            best, end = at, at + len(needle)
+    return best, end
 
 
 def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
@@ -191,34 +197,42 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
     the file is not a notebook this can read. Outputs and markdown cells are left out: a model name
     printed by a cell is not a use of it. `source` may be one string or a list of strings.
 
-    The line number is where the source line sits in the .ipynb file, so `nb.ipynb:N` opens on it. A
-    line that cannot be found keeps the number of the last one that was."""
+    The line number is where the source line sits in the .ipynb file, so `nb.ipynb:N` opens on it. The
+    file is walked once, forwards: each cell's `source` key is found first and its lines after it, so
+    the same text in an earlier cell or output is not taken for it and a repeated line gets its own
+    place. A line that cannot be found keeps the number of the last one that was."""
     try:
         cells = json.loads(text).get("cells")
     except (ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(cells, list):
         return None
-    physical = text.splitlines()
-    cursor = misses = 0
+    newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+    pos = misses = 0
+    lineno = 1
     lines: List[Tuple[int, str]] = []
     for cell in cells:
-        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+        if not isinstance(cell, dict):
             continue
         source = cell.get("source")
         if isinstance(source, list):
             source = "".join(part for part in source if isinstance(part, str))
         if not isinstance(source, str):
             continue
+        key = _SOURCE_KEY_RE.search(text, pos)
+        if key:
+            pos = key.end()
+        is_code = cell.get("cell_type") == "code"
         for line in source.splitlines():
             if line.strip() and misses < _NOTEBOOK_SEARCH_MISSES:
-                needles = [json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1]]
-                found = _locate(needles, physical, cursor)
-                if found is None:
+                start, end = _find_from(text, line, pos)
+                if start == -1:
                     misses += 1
                 else:
-                    cursor = found
-            lines.append((cursor + 1, line))
+                    pos = end
+                    lineno = bisect.bisect_left(newlines, start) + 1
+            if is_code:
+                lines.append((lineno, line))
     return lines
 
 
