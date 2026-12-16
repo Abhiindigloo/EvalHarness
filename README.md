@@ -23,6 +23,8 @@
 </p>
 
 <p align="center">
+  <a href="docs/GETTING-STARTED.md">New here? Start here</a> &nbsp;·&nbsp;
+  <a href="#demo">Demo</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#see-it">See it</a> &nbsp;·&nbsp;
@@ -37,6 +39,16 @@
 
 > [!NOTE]
 > **Runs locally.** Model Finder is a set of five Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+
+## Demo
+
+<p align="center">
+  <a href="assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence and generating a cheapest-first route" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
+</p>
+
+<sub>One minute, one real session: audit → draft tests → set the bar → evaluate → rank → evidence → route. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="docs/WALKTHROUGH.md">walkthrough</a>.</sub>
+
+**New to this?** [Getting started](docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](docs/WALKTHROUGH.md) follows one full session with the real output of every step.
 
 ## How it works
 
@@ -186,6 +198,8 @@ Eleven read-only tools, so the same features work as tools in every supported ID
 Every tool returns a readable markdown summary by default and the full result as structured JSON (`response_format: "json"` puts the JSON in the text too). Large results are paginated (`limit`, `offset`, `has_more`, `next_offset`), `modelfinder_audit_models` can filter by provider family or hard-coded IDs, and unknown arguments are rejected with the list of valid ones. The server never opens a network connection, never reads API keys and never writes files. Only `eval_models.py` and the generated `router.py` call model providers, with your keys, when you run them.
 
 ## Quick start
+
+First time? Follow [Getting started](docs/GETTING-STARTED.md), then see a full session in the [walkthrough](docs/WALKTHROUGH.md).
 
 In your IDE, ask: *"Audit which AI models this repo uses, then draft evals from our prompts and test whether a cheaper model passes."* The assistant uses the MCP tools to audit and draft, agrees checks with you, and asks before the paid run.
 
