@@ -95,7 +95,7 @@ def parse_config(raw: Any) -> Dict[str, Any]:
     explicit = raw.get("eligibility") is not None
     # Explicit rules keep pass_threshold as a floor only when the config sets one: the 1.0 default is not a choice.
     floor = threshold if "pass_threshold" in raw else None
-    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor) if explicit
+    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor, require_quality=True) if explicit
                    else core.default_eligibility(threshold))
     known_tags = {t for ex in examples for t in ex["tags"]} | ({core.UNTAGGED} if any(not ex["tags"] for ex in examples) else set())
     unused = sorted(set(eligibility.get("min_tag_pass_rate") or {}) - known_tags)
@@ -109,6 +109,7 @@ def parse_config(raw: Any) -> Dict[str, Any]:
         "examples": examples,
         "repeats": repeats,
         "pass_threshold": threshold,
+        "pass_threshold_set": "pass_threshold" in raw,
         "eligibility": eligibility,
         "eligibility_explicit": explicit,
     }
@@ -464,6 +465,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "started_utc": started,
             "task": cfg["task"],
             "pass_threshold": cfg["pass_threshold"],
+            "pass_threshold_set": cfg["pass_threshold_set"],
             "eligibility_rules": cfg["eligibility"],
             "repeats": cfg["repeats"],
             "examples": [{"id": ex["id"], "tags": ex["tags"], "fingerprint": ex["fingerprint"]}

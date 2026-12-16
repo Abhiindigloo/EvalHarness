@@ -459,7 +459,8 @@ REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
 
-def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None) -> Dict[str, Any]:
+def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None,
+                         require_quality: bool = False) -> Dict[str, Any]:
     """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
     "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected.
 
@@ -505,6 +506,9 @@ def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: A
     rules = with_pass_floor(rules, pass_threshold)
     if not any(key != "require" for key in rules) and not rules.get("require"):
         raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
+    if require_quality and not any(key in rules for key in QUALITY_RULES):
+        raise ConfigError(f"{where} sets no pass-rate rule, so a model that fails every check could be eligible. "
+                          "Add min_pass_rate, min_example_pass_rate or min_tag_pass_rate, or set pass_threshold.")
     return rules
 
 
@@ -693,9 +697,10 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
 def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
     None when the file has none of these: verdicts then come from each row's recorded meets_threshold."""
-    threshold = results.get("pass_threshold")
+    # The run's pass_threshold is a floor for explicit rules only when its config set it (1.0 is just the default).
+    threshold = results.get("pass_threshold") if results.get("pass_threshold_set") else None
     if rules is not None:
-        return validate_eligibility(rules, pass_threshold=threshold)
+        return validate_eligibility(rules, pass_threshold=threshold, require_quality=True)
     if results.get("eligibility_rules"):
         # Stored rules are already final (the eval script added any floor when it ran).
         return validate_eligibility(results["eligibility_rules"], "eligibility_rules")

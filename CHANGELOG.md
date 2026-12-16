@@ -29,7 +29,7 @@ Step 3 of 1.4.0: coverage and evidence report.
 
 Eligibility fixes from review.
 
-- **Pass-rate floor kept**: rules that set no pass-rate rule (for example only `max_p95_ms`) keep an explicitly set `pass_threshold` as `min_pass_rate` (the 1.0 default is not added), so a model that fails every check is never eligible. A rule set that still checks nothing, such as `{"require": []}` with no threshold, is rejected.
+- **Pass-rate floor kept**: rules that set no pass-rate rule (for example only `max_p95_ms`) keep an explicitly set `pass_threshold` as `min_pass_rate`; with neither, the rules are rejected (the 1.0 default is never a hidden floor), so a model that fails every check is never eligible. A rule set that still checks nothing, such as `{"require": []}` with no threshold, is rejected.
 - **Latency limits count errors**: errored attempts (timeouts included) have no latency, so each row stores `latency_bounds_ms` (those attempts as 0 ms and as unbounded); a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between, instead of passing on the successful attempts alone.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
 - **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.

@@ -455,8 +455,12 @@ class EvidenceTest(unittest.TestCase):
         both = [dict(ex, tags=["a"]), dict(ex, id="f")]
         for tag in ("a", "untagged"):
             evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
-        implicit = evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
-        self.assertEqual(implicit["eligibility"], {"max_p95_ms": 2000.0})  # the 1.0 default is not a floor
+        # No pass-rate rule and no pass_threshold: rejected, neither floorless nor a hidden 100% floor.
+        with self.assertRaises(core.ConfigError):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
+        with self.assertRaises(core.ConfigError):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"require": ["latency"]}))
+        self.assertFalse(evalmod.parse_config(dict(base, examples=both))["pass_threshold_set"])
         # Ranking and routing keep those stored rules as they are, even though results carry pass_threshold 1.0.
         saved = {"schema": "model-finder-eval/1", "pass_threshold": 1.0, "eligibility_rules": {"max_p95_ms": 2000},
                  "summary": [{"id": "m", "pass_rate": 0.99, "passed": 99, "calls": 100, "p95_latency_ms": 900.0,
@@ -657,7 +661,7 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(self.verdict({"min_tag_pass_rate": {"untagged": 1.0}}, evidence=ev)["status"], "eligible")
 
     def test_v1_results_without_records(self):
-        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8,
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8, "pass_threshold_set": True,
                    "summary": [{"id": "m", "pass_rate": 0.9, "passed": 9, "meets_threshold": True, "cost_known": True}]}
         self.assertEqual(core.apply_eligibility(results)["m"]["status"], "eligible")
         tagged = core.apply_eligibility(results, core.validate_eligibility({"min_example_pass_rate": 0.5}))
@@ -682,11 +686,16 @@ class EligibilityTest(unittest.TestCase):
         v = core.evaluate_eligibility(failing, rules, self.evidence({"a": "fail", "b": "fail", "c": "fail"},
                                                                     {"a": 2, "b": 2, "c": 2}), self.EXAMPLES)
         self.assertEqual(v["status"], "ineligible")
-        # Re-ranking a results file with rules that omit a pass rate keeps the file's pass_threshold.
-        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8,
+        # Re-ranking a results file with rules that omit a pass rate keeps the run's pass_threshold if it set one,
+        # and refuses otherwise (no hidden 1.0 floor, no floorless rules).
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8, "pass_threshold_set": True,
                    "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 4, "p95_latency_ms": 10.0,
                                 "median_latency_ms": 5.0}]}
         self.assertEqual(core.apply_eligibility(results, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+        unset = dict(results, pass_threshold=1.0, pass_threshold_set=False)
+        with self.assertRaises(core.ConfigError):
+            core.apply_eligibility(unset, {"max_p95_ms": 2000})
+        self.assertEqual(core.apply_eligibility(unset, {"min_pass_rate": 0.0, "max_p95_ms": 2000})["m"]["status"], "eligible")
 
     def test_errored_attempts_bound_latency(self):
         ev = self.evidence({"a": "pass", "b": "pass", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
