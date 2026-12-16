@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.4.0 (2026-12-16)
+
+Step 1 of 1.4.0: results schema v2.
+
+- **Example tags**: optional `tags` on each eval example (lowercase `[a-z0-9-]`, up to 32 chars, at most 8; de-duplicated and sorted; `untagged` reserved). `modelfinder_create_eval_config` keeps them.
+- **Results schema v2** (`model-finder-eval/2`, `schema_version: 2`): `results.json` now lists the examples with their tags and a fingerprint (SHA-256 of normalised input, checks and tags), and records the configured `repeats`.
+- **Coverage and evidence per model**: unique examples vs configured repeats vs completed attempts, errored attempts (counted as failures), missing cost/usage/latency, a pass / fail / mixed / no-data status per example, the example pass rate, and the same per tag. `summary.md` gains a "Coverage and evidence" section and a by-tag table. Cost per pass stays attempt-based and is now labelled so.
+- **Compatibility**: ranking and routing accept both version 1 and version 2 results files; ranking, the recommendation and routing are unchanged.
+
+Step 2b of 1.4.0: model retirement as an eligibility rule.
+
+- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically. `"retires_on": null` records that the page was checked and announces no retirement date; it passes the retirement rule, while `lifecycle: null` (not verified) stays `unknown`.
+- **`min_days_before_retirement` rule** (optional `as_of`): a model retiring sooner, or already retired, is `ineligible`; no verified date is `unknown`, never eligible. Ranking, recommendation and routing pick it up through the shared evaluator.
+- **Retirement verdicts follow the calendar**: without `as_of`, `eval_models.py` judges the rule on the run's date and records it as `judged_on`. Ranking or routing a saved results.json later judges the rule again on that day's date, so a model that has since retired or come inside the minimum is dropped. A user-set `as_of` fixes the date and is always kept. `summary.md` lists the rule in its Eligibility line.
+
+Step 2 of 1.4.0: shared eligibility evaluator.
+
+- **Eligibility rules** (`eligibility` in the eval config): minimum attempt and example pass rates, per-tag example pass rates, p95 and median latency limits, and required evidence (`cost`, `usage`, `latency`, `complete`). Without rules, eligibility is the existing `pass_threshold`, so results are unchanged.
+- **Three outcomes with reasons**: each model is `eligible`, `ineligible` (a known rule failure) or `unknown` (evidence missing, never counted as a pass), with one reason per rule. Missing attempts are handled by checking a rate's best and worst possible values.
+- **One evaluator everywhere**: the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` and `make_routing.py` use it. Both tools take an optional `eligibility` argument, and `make_routing.py --eligibility rules.json` re-applies different rules to an existing run. `summary.md` gets an Eligibility section, and the ranking shows eligibility and its open rules.
+
+Step 3 of 1.4.0: coverage and evidence report.
+
+- **New MCP tool `modelfinder_evidence_report`**: for a finished eval run (v1 or v2 results), shows how much evidence backs each model: unique examples vs configured repeats vs completed attempts, pass / fail / mixed / no-data examples, errors and missing cost / usage / latency, per-tag figures, and the eligibility verdict with every rule's reason. It accepts optional `eligibility` rules and a `candidates` filter, and adds file-level notes (v1 limits, missing records). Counts are always shown; there is no sample-size cutoff.
+- **Ranking shows evidence too**: each ranked model carries `evidence_summary` and `example_pass_rate`, and the markdown table has an Evidence column.
+- **One fallback everywhere**: results with no stored rules and no `pass_threshold` use each model's recorded `meets_threshold` in ranking, routing and the report alike, and the rules actually applied are echoed back.
+
+Eligibility fixes from review.
+
+- **Regex checks cannot hang**: a regex check or guard whose matching time grows exponentially (nested or overlapping repeats such as `(a+)+$` or `(a|a)*$`) is rejected when the config, guards or `modelfinder_check_output` call is validated. Simple patterns are accepted at once; a pattern in which a repeat wraps another repeat, an alternation, a lookaround or a backreference is probed in a separate Python process with a 3-second limit, so the check itself can never hang. Because a probe is a sample, matching is time-limited too: such a pattern runs in a separate process stopped after 2 seconds, and a reply that hits the limit fails the check (the router escalates), so `^prefix(a+)+$` cannot hang a run either. Before, one such pattern could stall an eval run, the router or the MCP server on an unlucky reply. Found in a QA pass on 1.3.7.
+- **Empty page label**: an `offset` past the end of an MCP list now says "Showing none of N" instead of "Showing 0-10000 of N".
+- **Pass-rate floor kept**: rules that set no pass-rate rule (for example only `max_p95_ms`) keep an explicitly set `pass_threshold` as `min_pass_rate`; with neither, the rules are rejected, so the floor is always one you chose (the 1.0 default is never a hidden floor). A rule set that still checks nothing, such as `{"require": []}` with no threshold, is rejected.
+- **Latency limits count errors**: errored attempts (timeouts included) have no latency, so each row stores `latency_bounds_ms` (those attempts as 0 ms and as unbounded); a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between, instead of passing on the successful attempts alone.
+- **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
+- **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.
+- **Cost rank needs a pass**: a model that is eligible with no passing attempt (rules with `min_pass_rate: 0`) has no cost per pass, so it is listed under unknown cost and never becomes `cheapest_passing` or an automatic chain step.
+- **Sturdier inputs**: a `--eligibility` file holding `null` is rejected instead of silently using the stored rules; a non-string `schema` in a results file is a clear input error; an escaped lone surrogate in an example no longer crashes the fingerprint.
+- **Routing instructions**: `modelfinder_generate_routing` explains how to copy the standalone router and to pass the same `--eligibility` and `--chain` when regenerating with the CLI.
+
+README.
+
+- **Demo and beginner docs**: a demo video of about a minute (`assets/demo/`, GIF in the README, MP4 linked) recorded from one real session, plus a step-by-step detailed example in the README; [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for first-time users (install, first questions, the paid step, terms, troubleshooting); [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) with the real output of every step of two examples, picking the cheapest good-enough model and choosing a successor for a retiring model; the configs and results in [docs/examples/ticket-triage](docs/examples/ticket-triage/). All run against local mock models with synthetic prices and retirement dates, and `docs/scripts/` re-creates them offline.
+- **See it**: four gallery images (rank, audit, evaluate, route) rendered from Model Finder 1.4.0's own tool output on synthetic results, in `assets/gallery/`.
+- **What's new in 1.4.0** section, a Migrate step in the flow diagram, an `eligibility` example in Quick start, and the tool count corrected to eleven.
+
+New skill: migrate-model.
+
+- **`migrate-model`** plans a move off a model that is being retired or deprecated: it locates the model ID with the audit (a starting point: it pages results and caps locations, so the skill also asks for a direct search and runtime configuration), records retirement dates as `lifecycle` only from an official notice (never looked up or guessed; a remembered date stays a planning note), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and plans routing from the replacements only, re-checked as of the planned switch date. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
+
+Rate-limited attempts ([#27](https://github.com/Abhiindigloo/EvalHarness/issues/27)).
+
+- **Quota is not quality**: when a provider still answers HTTP 429 after the retries, the attempt is recorded with `error_kind: "rate_limited"` instead of as a plain error. It is not scored as a failure: it is left out of the pass rate and cost and counts as incomplete evidence, so eligibility comes out `unknown`, not `ineligible`, when those attempts could change the verdict.
+- **Counted separately**: `rate_limited` on each summary row, `rate_limited_attempts` in the evidence (also per tag), a Rate-limited column in `summary.md` and in `modelfinder_rank_eval_results`, a "Rate limits" section in `summary.md` with next steps, and a gap line in `modelfinder_evidence_report`.
+- **Compatibility**: version 1 results have no `error_kind`, so their errors still count as failures. Runs without rate limits give the same numbers as before. Quota-aware ranking and requests-per-day limits are not modelled.
+
+MCP input validation and metadata hygiene (Sealmark findings on 1.3.7, grade B).
+
+- **Schema-checked arguments**: every tool call is checked against the tool's declared input schema before any tool code runs, including nested objects and array items (required fields, types, enums, item counts, numeric ranges, patterns). A call that does not match is answered with an MCP error (`isError: true`) naming the argument, e.g. `examples[0]: missing required 'checks'`. Before, `modelfinder_create_eval_config` accepted an example with no `checks` and reported it only in its result.
+- **Server instructions** no longer mention `eval_models.py` by its identifier; they describe it as the eval-models skill's local script, so scanners do not read it as an MCP tool the server lacks.
+- **Tool metadata**: the `settings.system` hint no longer says "system prompt", a phrase MCP scanners flag as a possible tool-poisoning signal.
+- Local Sealmark 1.0.1 run after these changes: Protocol A (4/4), Effects A (2/2).
+
+Repository review: provider calls, secret redaction and repository scanning.
+
+- **A failed provider call no longer ends the run**: a timeout, a dropped connection, a reply that is not an object, a reply whose fields have the wrong shape, and a failure while reading an error body are each recorded as a failed call instead of raising. A local request-building error (for example a key with a character the HTTP layer cannot send) says so, rather than blaming the provider's response.
+- **No key fragment in an error message**: error text is redacted before it is cut to 500 characters, and a trailing partial key is masked too. Before, a key straddling the cut could leave its first characters in the message.
+- **Latency is the final attempt**: a call's reported latency no longer includes the waits between retries. (The copied router records that figure too, so an attempt that waited on retries reads as fast; `retries` is on the result for callers that need it.)
+- **Base URL**: a `base_url` already ending in `/v1` or `/v1beta` no longer produces a doubled path, and `make_routing.py` restores `/v1` for a custom native OpenAI endpoint so generated LiteLLM routes keep working.
+- **Repository scan**: notebooks are read as code (code cells only, not markdown or outputs), and `nb.ipynb:N` now opens on the line in the file; a notebook that cannot be parsed (merge conflict, cut-off save) is still scanned rather than silently skipped; line numbers count `\n`, `\r\n` and a lone `\r` (old Mac files) as line breaks and nothing else, so a form feed or a Unicode separator no longer shifts them; a notebook saved on one line keeps the code before a cut-off markdown cell; the walk limit counts each directory once and only files the scan reads count towards the file limit; an email-like run of dotted text no longer makes the scan slow, and neither does a large one-line or non-ASCII notebook; a truncated scan says so in the markdown, not only in the JSON.
+- **MCP**: a results file whose field has the wrong type is answered with an error instead of ending the server process, and a candidate copied from `results.json` (where unset `api_key_env` and `base_url` are written as `null`) is accepted by `modelfinder_create_eval_config`.
+
 ## 1.3.7 (2026-11-04)
 
 Prompt-injection labels, sponsorship links, and a CI fix.

@@ -19,19 +19,21 @@ Privacy and safety:
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mf_core as core  # noqa: E402
 
 MAX_FILE_BYTES = 1_000_000
 MAX_FILES = 5_000
+MAX_VISITED = 200_000
 MAX_LOCATIONS = 20
 MAX_DRAFT_CHARS = 20_000
 MAX_EXAMPLES_CAP = 200
@@ -56,14 +58,30 @@ MANIFESTS = {"package.json", "requirements.txt", "requirements-dev.txt", "pyproj
 # --------------------------------------------------------------------------
 # Walking
 # --------------------------------------------------------------------------
-def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
-    """Yield (path, relative posix path) for readable text files under root."""
+def walk(root: Path, stats: Dict[str, int],
+         wanted: Optional[Callable[[Path, str], bool]] = None) -> Iterator[Tuple[Path, str]]:
+    """Yield (path, relative posix path) for readable text files under root.
+
+    `wanted(path, rel)` selects the files the caller will read. Only those count towards MAX_FILES, so
+    folders full of images, docs or data cannot use up the limit before the source folders are reached.
+    MAX_VISITED bounds the walk itself on very large trees."""
     count = 0
+    visited = 1  # the root itself
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # Each directory or link counts once, when its parent lists it, so a tree of empty folders is
+        # bounded and skipped folders (never entered) still count.
+        visited += len(dirnames)
+        if visited > MAX_VISITED:
+            stats["truncated"] = 1
+            return
         dirnames[:] = sorted(d for d in dirnames
                              if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             full = Path(dirpath) / name
+            visited += 1
+            if visited > MAX_VISITED:
+                stats["truncated"] = 1
+                return
             if full.is_symlink():
                 continue
             if SECRET_NAME_RE.search(name):
@@ -76,11 +94,14 @@ def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
             if size > MAX_FILE_BYTES:
                 stats["skipped_too_large"] = stats.get("skipped_too_large", 0) + 1
                 continue
+            rel = full.relative_to(root).as_posix()
+            if wanted is not None and not wanted(full, rel):
+                continue
             count += 1
             if count > MAX_FILES:
                 stats["truncated"] = 1
                 return
-            yield full, full.relative_to(root).as_posix()
+            yield full, rel
 
 
 def read_text(path: Path, stats: Dict[str, int]) -> Optional[str]:
@@ -155,6 +176,145 @@ def _add(store: Dict[str, Dict[str, Any]], key: str, location: str, kind: Option
     return entry
 
 
+_NOTEBOOK_SEARCH_MISSES = 50
+_SOURCE_KEY_RE = re.compile(r'(?<!\\)"source"\s*:')
+
+
+def _find_from(text: str, line: str, pos: int, ascii_only: bool) -> Tuple[int, int]:
+    """(start, end) of the first place at or after `pos` where `line` sits in the file as JSON string
+    content, or (-1, pos).
+
+    A file is written with non-ASCII characters either escaped or as they are. Only the form the file
+    can hold is searched to the end; the other is looked for no further than the first one's match, so
+    a form that is absent does not cost a scan of the rest of the file for every line."""
+    escaped = json.dumps(line)[1:-1]
+    if ascii_only or line.isascii():
+        at = text.find(escaped, pos)
+        return (at, at + len(escaped)) if at != -1 else (-1, pos)
+    raw = json.dumps(line, ensure_ascii=False)[1:-1]
+    at = text.find(raw, pos)
+    limit = at + len(raw) if at != -1 else pos + 4 * len(escaped) + 4096
+    other = text.find(escaped, pos, limit)
+    if other != -1 and (at == -1 or other < at):
+        return other, other + len(escaped)
+    return (at, at + len(raw)) if at != -1 else (-1, pos)
+
+
+def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
+    """(file line number, source line) for each line of a notebook's code cells, in order, or None if
+    the file is not a notebook this can read. Outputs and markdown cells are left out: a model name
+    printed by a cell is not a use of it. `source` may be one string or a list of strings.
+
+    The line number is where the source line sits in the .ipynb file, so `nb.ipynb:N` opens on it. The
+    file is walked once, forwards: each cell's `source` key is found first and its lines after it, so
+    the same text in an earlier cell or output is not taken for it and a repeated line gets its own
+    place. A line that cannot be found keeps the number of the last one that was."""
+    try:
+        cells = json.loads(text).get("cells")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    if not isinstance(cells, list):
+        return None
+    newlines = [m.start() for m in _LINE_BREAK_RE.finditer(text)]  # the breaks _file_lines splits on
+    ascii_only = text.isascii()
+    pos = misses = 0
+    lineno = 1
+    lines: List[Tuple[int, str]] = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        source = cell.get("source")
+        if isinstance(source, list):
+            source = "".join(part for part in source if isinstance(part, str))
+        if not isinstance(source, str):
+            continue
+        key = _SOURCE_KEY_RE.search(text, pos)
+        if key:
+            pos = key.end()
+        is_code = cell.get("cell_type") == "code"
+        for line in source.splitlines():
+            if line.strip() and misses < _NOTEBOOK_SEARCH_MISSES:
+                start, end = _find_from(text, line, pos, ascii_only)
+                if start == -1:
+                    misses += 1
+                else:
+                    pos = end
+                    lineno = bisect.bisect_left(newlines, start) + 1
+            if is_code:
+                lines.append((lineno, line))
+    return lines
+
+
+_LINE_BREAK_RE = re.compile(r"\r\n?|\n")
+
+
+def _file_lines(text: str) -> List[str]:
+    """The file's lines as an editor numbers them: split on "\\r\\n", "\\n" and a lone "\\r" (old Mac
+    files). `str.splitlines` also breaks on form feeds and Unicode separators, which would shift every
+    later line number."""
+    lines = _LINE_BREAK_RE.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+_NOTEBOOK_KEY_RE = re.compile(r'(?<!\\)"(cell_type|outputs|source)"\s*:\s*(?:"(\w+)")?')
+
+
+def _raw_notebook_line(line: str) -> str:
+    """One line of an unparsed .ipynb as code text. A line holding a single JSON string (how a notebook
+    stores each source line) is decoded, so an import starts the line as it does in the code; any other
+    line is kept, with JSON's escaped quotes undone."""
+    entry = line.strip()
+    if entry.endswith(","):
+        entry = entry[:-1].rstrip()
+    if len(entry) >= 2 and entry.startswith('"') and entry.endswith('"'):
+        try:
+            decoded = json.loads(entry)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, str):
+            return decoded.rstrip("\r\n")
+    return line.replace('\\"', '"')
+
+
+def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
+    """Fallback for a .ipynb that cannot be parsed (merge conflict, cut-off save, old format): scan its
+    lines where they sit rather than leave the file out.
+
+    As in a notebook that parses, markdown cells and cell outputs are left out. The cell and the part of
+    it a line belongs to are taken from the last `cell_type`, `outputs` and `source` keys seen; until
+    one is seen, the line is scanned."""
+    kind = part = ""
+    lines: List[Tuple[int, str]] = []
+
+    def skipped() -> bool:
+        return kind in ("markdown", "raw") or part == "outputs"
+
+    for number, line in enumerate(_file_lines(text), 1):
+        keys = list(_NOTEBOOK_KEY_RE.finditer(line))
+        if not keys:
+            lines.append((number, "" if skipped() else _raw_notebook_line(line)))
+            continue
+        # Keys inside the line (a notebook saved on one line has them all there): keep each stretch of the
+        # line by the cell part it sits in, so a markdown cell or output later on the line does not drop
+        # the code before it.
+        kept: List[str] = []
+        start = 0
+        for key in keys:
+            if not skipped():
+                kept.append(line[start:key.start()])
+            if key.group(1) == "cell_type":
+                kind, part = key.group(2) or "", ""
+            else:
+                part = key.group(1)
+            start = key.end()
+        if not skipped():
+            kept.append(line[start:])
+        lines.append((number, " ".join(s.replace('\\"', '"') for s in kept if s.strip())))
+    return lines
+
+
 def audit_models(root: Path) -> Dict[str, Any]:
     """Inventory model IDs (string literals) and AI SDKs in a repository."""
     root = Path(root).resolve()
@@ -162,16 +322,17 @@ def audit_models(root: Path) -> Dict[str, Any]:
     models: Dict[str, Dict[str, Any]] = {}
     sdks: Dict[str, Dict[str, Any]] = {}
     scanned = 0
-    for path, rel in walk(root, stats):
+    for path, rel in walk(root, stats, lambda p, _rel: p.suffix.lower() in CODE_EXTS or p.name in MANIFESTS):
         is_manifest = path.name in MANIFESTS
-        if path.suffix.lower() not in CODE_EXTS and not is_manifest:
-            continue
         text = read_text(path, stats)
         if text is None:
             continue
         scanned += 1
-        lines = text.splitlines()
-        for lineno, line in enumerate(lines, 1):
+        lines: List[Tuple[int, str]] = list(enumerate(_file_lines(text), 1))
+        if path.suffix.lower() == ".ipynb":
+            code_lines = _notebook_code_lines(text)
+            lines = _raw_notebook_lines(text) if code_lines is None else code_lines
+        for lineno, line in lines:
             if len(line) > 5_000:
                 continue
             loc = f"{rel}:{lineno}"
@@ -203,7 +364,7 @@ def audit_models(root: Path) -> Dict[str, Any]:
                         if isinstance(name, str) and JS_PACKAGES_RE.match(name):
                             _add(sdks, name, f"{rel}:1", kind="dependency")
             else:
-                for lineno, line in enumerate(lines, 1):
+                for lineno, line in lines:
                     for m in PY_PKG_RE.finditer(line):
                         _add(sdks, m.group(1).lower(), f"{rel}:{lineno}", kind="dependency")
 
@@ -344,9 +505,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
             draft["reference_output"] = reference
         drafts.append(draft)
 
-    for path, rel in walk(root, stats):
-        if not _is_prompt_source(rel):
-            continue
+    for path, rel in walk(root, stats, lambda _p, r: _is_prompt_source(r)):
         text = read_text(path, stats)
         if text is None:
             continue
@@ -354,7 +513,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
         stem = path.name.split(".")[0]
         ext = path.suffix.lower()
         if ext == ".jsonl":
-            for lineno, line in enumerate(text.splitlines(), 1):
+            for lineno, line in enumerate(_file_lines(text), 1):
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:

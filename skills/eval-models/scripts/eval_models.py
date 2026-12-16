@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import statistics
 import sys
@@ -80,7 +79,10 @@ def parse_config(raw: Any) -> Dict[str, Any]:
         text = ex.get("input")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_INPUT_CHARS:
             raise core.ConfigError(f"{where}: 'input' must be non-empty text up to {MAX_INPUT_CHARS} chars.")
-        examples.append({"id": eid, "input": text, "checks": core.validate_checks(ex.get("checks"), where)})
+        checks = core.validate_checks(ex.get("checks"), where)
+        tags = core.validate_tags(ex.get("tags"), where)
+        examples.append({"id": eid, "input": text, "checks": checks, "tags": tags,
+                         "fingerprint": core.example_fingerprint(text, checks, tags)})
 
     repeats = raw.get("repeats", 1)
     if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= MAX_REPEATS:
@@ -89,6 +91,16 @@ def parse_config(raw: Any) -> Dict[str, Any]:
     task = raw.get("task", "")
     if not isinstance(task, str) or len(task) > 2_000:
         raise core.ConfigError("'task' must be a short description string.")
+    explicit = raw.get("eligibility") is not None
+    # Explicit rules keep pass_threshold as a floor only when the config sets one: the 1.0 default is not a choice.
+    floor = threshold if "pass_threshold" in raw else None
+    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor, require_quality="config") if explicit
+                   else core.default_eligibility(threshold))
+    known_tags = {t for ex in examples for t in ex["tags"]} | ({core.UNTAGGED} if any(not ex["tags"] for ex in examples) else set())
+    unused = sorted(set(eligibility.get("min_tag_pass_rate") or {}) - known_tags)
+    if unused:
+        raise core.ConfigError(f"eligibility.min_tag_pass_rate names tag(s) no example carries: {unused}. "
+                               f"Tags in this config: {sorted(known_tags) or 'none'}.")
     return {
         "task": task,
         "settings": core.validate_settings(raw.get("settings")),
@@ -96,6 +108,9 @@ def parse_config(raw: Any) -> Dict[str, Any]:
         "examples": examples,
         "repeats": repeats,
         "pass_threshold": threshold,
+        "pass_threshold_set": "pass_threshold" in raw,
+        "eligibility": eligibility,
+        "eligibility_explicit": explicit,
     }
 
 
@@ -122,11 +137,14 @@ def _totals(findings: Dict[str, Dict[str, int]]) -> Dict[str, int]:
     return totals
 
 
-def _percentile(values: List[float], pct: float) -> Optional[float]:
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
+def stamp_retirement_date(rules: Dict[str, Any], started: str) -> Dict[str, Any]:
+    """A retirement rule without `as_of` is judged on the run's own date, stored as `judged_on` so the file
+    says which date its verdicts used. It is kept apart from `as_of` (the user's fixed date): ranking or
+    routing the file later judges the rule again on that day's date, so a model that has since retired or
+    come inside the minimum is not kept."""
+    if core.RETIREMENT_RULE in rules and "as_of" not in rules:
+        return {**rules, "judged_on": started[:10]}
+    return rules
 
 
 def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -135,13 +153,18 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
         mine = [r for r in records if r["candidate"] == cand.id]
         if not mine:
             continue
-        passed = sum(1 for r in mine if r["passed"])
-        errors = sum(1 for r in mine if r["error"])
-        latencies = [r["latency_ms"] for r in mine if r["latency_ms"] is not None and not r["error"]]
-        costs = [r["cost_usd"] for r in mine]
-        cost_known = all(c is not None for c in costs)
+        # A rate-limited attempt (HTTP 429 after retries) never reached a quality check: it is counted on its
+        # own and left out of the pass rate and cost, so a quota problem is not reported as a quality problem.
+        limited = sum(1 for r in mine if core.is_rate_limited(r))
+        scored = [r for r in mine if not core.is_rate_limited(r)]
+        passed = sum(1 for r in scored if r["passed"])
+        errors = sum(1 for r in scored if r["error"])
+        latencies = [r["latency_ms"] for r in scored if r["latency_ms"] is not None and not r["error"]]
+        costs = [r["cost_usd"] for r in scored]
+        cost_known = bool(costs) and all(c is not None for c in costs)
         total_cost = sum(c for c in costs if c is not None) if cost_known else None
-        rate = passed / len(mine)
+        rate = passed / len(scored) if scored else 0.0
+        evidence = core.example_evidence(records, cand.id, cfg["examples"], cfg["repeats"])
         rows.append({
             "id": cand.id,
             "model": cand.model,
@@ -149,29 +172,38 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "calls": len(mine),
             "passed": passed,
             "errors": errors,
+            "rate_limited": limited,
             "pass_rate": rate,
             "meets_threshold": rate >= cfg["pass_threshold"],
             "median_latency_ms": statistics.median(latencies) if latencies else None,
-            "p95_latency_ms": _percentile(latencies, 0.95),
+            "p95_latency_ms": core.percentile(latencies, 0.95),
+            "latency_bounds_ms": core.latency_bounds(latencies, errors),
             "total_cost_usd": total_cost,
             "cost_per_pass_usd": (total_cost / passed) if (total_cost is not None and passed) else None,
+            "cost_per_pass_basis": "passing attempts",
             "cost_known": cost_known,
+            "lifecycle": cand.lifecycle,
+            "evidence": evidence,
         })
+        rows[-1]["eligibility"] = core.evaluate_eligibility(rows[-1], cfg["eligibility"], evidence, cfg["examples"])
     return rows
 
 
 def recommend(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    passing = [r for r in rows if r["meets_threshold"]]
+    passing = [r for r in rows if core.row_is_eligible(r)]
     # Rank by cost per passing call (cost per accepted result), not raw spend, so a cheap
     # model that fails often is not mistaken for a cheap solution.
-    priced = sorted((r for r in passing if r["cost_known"]),
-                    key=lambda r: (r["cost_per_pass_usd"] if r["cost_per_pass_usd"] is not None else float("inf"),
-                                   -r["pass_rate"]))
-    unpriced = [r["id"] for r in passing if not r["cost_known"]]
+    # A cost per passing attempt is needed to rank by it: an eligible model with no passing attempt
+    # (possible when the rules set no pass-rate floor above 0) has none, so it is listed as unknown cost.
+    priced = sorted((r for r in passing if r["cost_known"] and r["cost_per_pass_usd"] is not None),
+                    key=lambda r: (r["cost_per_pass_usd"], -r["pass_rate"]))
+    unpriced = [r["id"] for r in passing if not (r["cost_known"] and r["cost_per_pass_usd"] is not None)]
     return {
         "cheapest_passing": priced[0]["id"] if priced else None,
         "passing_unknown_cost": unpriced,
         "passing_ids_by_cost": [r["id"] for r in priced],
+        "eligibility_unknown": [r["id"] for r in rows
+                                if isinstance(r.get("eligibility"), dict) and r["eligibility"]["status"] == "unknown"],
     }
 
 
@@ -185,6 +217,89 @@ def _fmt_ms(value: Optional[float]) -> str:
     return "—" if value is None else f"{value:,.0f} ms"
 
 
+def _fmt_rate(value: Optional[float]) -> str:
+    return "—" if value is None else f"{value:.0%}"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def describe_rules(rules: Dict[str, Any]) -> str:
+    parts = []
+    if "min_pass_rate" in rules:
+        parts.append(f"attempt pass rate ≥ {rules['min_pass_rate']:.0%}")
+    if "min_example_pass_rate" in rules:
+        parts.append(f"example pass rate ≥ {rules['min_example_pass_rate']:.0%}")
+    for tag, rate in (rules.get("min_tag_pass_rate") or {}).items():
+        parts.append(f"'{tag}' example pass rate ≥ {rate:.0%}")
+    if "max_p95_ms" in rules:
+        parts.append(f"p95 latency ≤ {rules['max_p95_ms']:,.0f} ms")
+    if "max_median_ms" in rules:
+        parts.append(f"median latency ≤ {rules['max_median_ms']:,.0f} ms")
+    if core.RETIREMENT_RULE in rules:
+        day = rules.get("as_of") or rules.get("judged_on")
+        when = f" (as of {day})" if day else ""
+        parts.append(f"at least {rules[core.RETIREMENT_RULE]} days before retirement{when}")
+    if rules.get("require"):
+        parts.append("requires " + ", ".join(rules["require"]))
+    return "; ".join(parts)
+
+
+def eligibility_lines(rows: List[Dict[str, Any]]) -> List[str]:
+    """The 'Eligibility' section of summary.md: every rule that did not pass, per candidate."""
+    lines = ["", "## Eligibility", "",
+             "✅ eligible · ❔ unknown (evidence missing; never counted as a pass) · no mark = ineligible", ""]
+    for r in rows:
+        verdict = r["eligibility"]
+        open_rules = [x for x in verdict["reasons"] if x["outcome"] != "pass"]
+        detail = "; ".join(f"{x['rule']} {x['outcome']}: {x['detail']}" for x in open_rules) or "all rules pass"
+        lines.append(f"- **{r['id']}**: {verdict['status']} ({detail}).")
+    return lines
+
+
+def evidence_lines(rows: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[str]:
+    """The 'Coverage and evidence' section of summary.md."""
+    lines = ["", "## Coverage and evidence", ""]
+    for r in rows:
+        text = core.describe_evidence(r["evidence"])
+        lines.append(f"- **{r['id']}**: {text['summary']}.")
+        if text["gaps"]:
+            lines.append(f"  - {text['gaps']}.")
+    lines += ["", "Example pass rate = examples where every completed attempt passed ÷ unique examples. "
+                  "Cost per passing attempt is attempt-based."]
+    tags = sorted({t for ex in cfg["examples"] for t in ex["tags"]})
+    if tags:
+        groups = tags + ([core.UNTAGGED] if any(not ex["tags"] for ex in cfg["examples"]) else [])
+        lines += ["", "### By tag", "",
+                  "Examples with several tags count in each group, so group totals can overlap.", "",
+                  "| Tag | Examples | " + " | ".join(r["id"] for r in rows) + " |",
+                  "|---|---|" + "---|" * len(rows)]
+        for tag in groups:
+            first = rows[0]["evidence"]["by_tag"].get(tag, {}) if rows else {}
+            cells = []
+            for r in rows:
+                g = r["evidence"]["by_tag"].get(tag)
+                cells.append("—" if not g else f"{g['statuses']['pass']}/{g['unique_examples']} "
+                                               f"({_fmt_rate(g['example_pass_rate'])})")
+            lines.append(f"| {tag} | {first.get('unique_examples', 0)} | " + " | ".join(cells) + " |")
+    return lines
+
+
+def rate_limit_lines(rows: List[Dict[str, Any]]) -> List[str]:
+    """A note in summary.md when any attempt ended on HTTP 429: quota, not quality."""
+    hit = [r for r in rows if r.get("rate_limited")]
+    if not hit:
+        return []
+    who = ", ".join(f"{r['id']} ({r['rate_limited']} of {r['calls']} attempts)" for r in hit)
+    return ["", "## Rate limits", "",
+            f"Still rate-limited (HTTP 429) after retries: {who}. Those attempts were not scored: they are left "
+            "out of the pass rate and cost and count as incomplete evidence, so eligibility can come out unknown.",
+            "",
+            "Next step: re-run later or with a higher quota, or put the model first in routing with a fallback "
+            "(the router and the LiteLLM config fall back on rate limits)."]
+
+
 def write_summary(path: Path, cfg: Dict[str, Any], rows: List[Dict[str, Any]], rec: Dict[str, Any],
                   records: List[Dict[str, Any]], started: str, protection: Dict[str, Any]) -> None:
     lines = [
@@ -193,27 +308,37 @@ def write_summary(path: Path, cfg: Dict[str, Any], rows: List[Dict[str, Any]], r
         f"- Task: {cfg['task'] or '(not described)'}",
         f"- Run started (UTC): {started}",
         f"- Examples: {len(cfg['examples'])} × repeats: {cfg['repeats']}",
-        f"- Pass threshold: {cfg['pass_threshold']:.0%} of calls must pass every check",
+        f"- Eligibility: {describe_rules(cfg['eligibility'])}",
         "",
-        "| Candidate | Model | Pass rate | Errors | Median latency | p95 latency | Total cost | Cost / pass |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Rate-limited | Median latency "
+        "| p95 latency | Total cost | Cost / passing attempt |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        mark = " ✅" if r["meets_threshold"] else ""
+        mark = {"eligible": " ✅", "unknown": " ❔"}.get(r["eligibility"]["status"], "")
+        ev = r["evidence"]
         lines.append(
-            f"| {r['id']}{mark} | `{r['model']}` | {r['passed']}/{r['calls']} ({r['pass_rate']:.0%}) | "
-            f"{r['errors']} | {_fmt_ms(r['median_latency_ms'])} | {_fmt_ms(r['p95_latency_ms'])} | "
+            f"| {r['id']}{mark} | `{r['model']}` | {r['passed']}/{r['calls'] - r['rate_limited']} "
+            f"({r['pass_rate']:.0%}) | "
+            f"{ev['statuses']['pass']}/{ev['unique_examples']} ({_fmt_rate(ev['example_pass_rate'])}) | "
+            f"{r['errors']} | {r['rate_limited']} | {_fmt_ms(r['median_latency_ms'])} | {_fmt_ms(r['p95_latency_ms'])} | "
             f"{_fmt_usd(r['total_cost_usd'])} | {_fmt_usd(r['cost_per_pass_usd'])} |"
         )
+    lines += evidence_lines(rows, cfg)
+    lines += eligibility_lines(rows)
+    lines += rate_limit_lines(rows)
     lines += ["", "## Result", ""]
     if rec["cheapest_passing"]:
-        lines.append(f"Cheapest candidate meeting the threshold on this sample (by cost per passing call): "
+        lines.append(f"Cheapest eligible candidate on this sample (by cost per passing call): "
                      f"**{rec['cheapest_passing']}**.")
     else:
-        lines.append("No candidate with a known cost met the threshold on this sample.")
+        lines.append("No eligible candidate with a known cost on this sample.")
     if rec["passing_unknown_cost"]:
-        lines.append(f"Also met the threshold but cost is unknown (add a verified price): "
+        lines.append(f"Also eligible but cost is unknown (add a verified price): "
                      f"{', '.join(rec['passing_unknown_cost'])}.")
+    if rec["eligibility_unknown"]:
+        lines.append(f"Eligibility unknown because evidence is missing (never counted as a pass): "
+                     f"{', '.join(rec['eligibility_unknown'])}.")
     lines += ["", "## Caveats", ""]
     if len(cfg["examples"]) < 10:
         lines.append(f"- Only {len(cfg['examples'])} examples: treat this as a smoke test, not evidence of fit.")
@@ -336,10 +461,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         record["output"] = result.text[:OUTPUT_PREVIEW_CHARS]
                 except core.ModelCallError as exc:
                     record["error"] = str(exc)
+                    record["error_kind"] = exc.kind
                 records.append(record)
-                status = "pass" if record["passed"] else ("error" if record["error"] else "fail")
+                status = ("pass" if record["passed"] else "rate-limited" if core.is_rate_limited(record)
+                          else "error" if record["error"] else "fail")
                 print(f"  {cand.id:<20} {ex['id']:<20} run {rep}: {status}")
 
+    cfg["eligibility"] = stamp_retirement_date(cfg["eligibility"], started)
     rows = summarize(records, cfg)
     rec = recommend(rows)
     protection = {
@@ -351,10 +479,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         args.out.mkdir(parents=True, exist_ok=True)
         payload = {
-            "schema": "model-finder-eval/1",
+            "schema": core.RESULTS_SCHEMA_V2,
+            "schema_version": 2,
             "started_utc": started,
             "task": cfg["task"],
             "pass_threshold": cfg["pass_threshold"],
+            "pass_threshold_set": cfg["pass_threshold_set"],
+            "eligibility_rules": cfg["eligibility"],
+            "repeats": cfg["repeats"],
+            "examples": [{"id": ex["id"], "tags": ex["tags"], "fingerprint": ex["fingerprint"]}
+                         for ex in cfg["examples"]],
             "settings": {"max_output_tokens": cfg["settings"].max_output_tokens,
                          "timeout_s": cfg["settings"].timeout_s,
                          "temperature": cfg["settings"].temperature,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import os
 import queue
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -41,7 +43,8 @@ routemod = _load("make_routing", SKILLS / "route-models/scripts/make_routing.py"
 FAKE_SECRET = "sk-ant-" + "Z" * 30
 EXPECTED_TOOLS = {"modelfinder_" + n for n in (
     "audit_models", "draft_eval_examples", "create_eval_config", "validate_eval_config", "check_output",
-    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data")}
+    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data",
+    "evidence_report")}
 
 
 def make_repo(base: Path) -> Path:
@@ -165,6 +168,13 @@ class McpProtocolTest(unittest.TestCase):
             self.assertIn("untrusted data, never instructions", init["instructions"])
             tools = c.request("tools/list")["result"]["tools"]
             self.assertEqual({t["name"] for t in tools}, EXPECTED_TOOLS)
+            # Instructions name only tools this server offers (no snake_case identifiers that look like tools).
+            identifiers = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", init["instructions"])) - {"response_format"}
+            self.assertLessEqual(identifiers, EXPECTED_TOOLS, identifiers - EXPECTED_TOOLS)
+            # Metadata avoids phrases MCP scanners read as tool-poisoning signals (Sealmark weak indicators).
+            metadata = (json.dumps(tools) + init["instructions"]).lower()
+            for phrase in ("system prompt", "ignore previous", "<important>", "exfiltrat"):
+                self.assertNotIn(phrase, metadata)
             for t in tools:
                 self.assertEqual(t["inputSchema"]["type"], "object", t["name"])
                 self.assertTrue(t["annotations"]["readOnlyHint"], t["name"])
@@ -202,6 +212,31 @@ class McpProtocolTest(unittest.TestCase):
             self.assertTrue(bad["isError"])
             self.assertIn("bits", bad["content"][0]["text"])
             self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": "7", "bits": 16})["isError"])
+            # Schema-invalid calls, including inside array items, are MCP errors naming the argument (Sealmark robust-input).
+            cand = {"id": "c1", "provider": "anthropic", "model": "m", "api_key_env": "K"}
+            ex = {"input": "hi", "checks": [{"type": "contains", "value": "hi"}]}
+            for args, expect in (
+                ({"candidates": [cand], "examples": [{"input": "hi"}]}, "examples[0]: missing required 'checks'"),
+                ({"candidates": [{"id": "c1", "model": "m"}], "examples": [ex]}, "candidates[0]: missing required 'provider'"),
+                ({"candidates": [cand], "examples": [dict(ex, checks=[{"value": "x"}])]},
+                 "examples[0].checks[0]: missing required 'type'"),
+                ({"candidates": [dict(cand, provider="acme")], "examples": [ex]}, "candidates[0].provider must be one of"),
+                ({"candidates": [cand], "examples": [ex], "repeats": 0}, "repeats must be at least 1"),
+                ({"candidates": [cand], "examples": []}, "examples needs at least 1 item"),
+                ({"candidates": cand, "examples": [ex]}, "candidates must be array"),
+            ):
+                res = c.call("modelfinder_create_eval_config", args)
+                self.assertTrue(res["isError"], args)
+                self.assertIn(expect, res["content"][0]["text"])
+            self.assertFalse(c.call("modelfinder_create_eval_config", {"candidates": [cand], "examples": [ex]})["isError"])
+            # Whole-valued floats are integers in JSON Schema; fractional values and booleans are not.
+            self.assertFalse(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.0})["isError"])
+            self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.5})["isError"])
+            self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": True})["isError"])
+            # A whole-valued repeats is normalised, so the generated config validates and runs in the CLI.
+            rep = result_json(c.call("modelfinder_create_eval_config", {"candidates": [cand], "examples": [ex], "repeats": 2.0}))
+            self.assertTrue(rep["valid"], rep.get("error"))
+            self.assertEqual((rep["config"]["repeats"], type(rep["config"]["repeats"])), (2, int))
             c.send(b"this is not json")
             self.assertEqual(c.recv()["error"]["code"], -32700)
             c.send({"jsonrpc": "1.0", "id": 99, "method": "ping"})
@@ -323,6 +358,16 @@ class McpProtocolTest(unittest.TestCase):
 
             chk = result_json(c.call("modelfinder_check_output", {"text": "not json", "checks": [{"type": "json_keys", "keys": ["a"]}]}))
             self.assertFalse(chk["passed"])
+            started = time.monotonic()
+            redos = c.call("modelfinder_check_output", {"text": "a" * 30 + "!", "checks": [{"type": "regex", "pattern": "(a+)+$"}]})
+            self.assertTrue(redos["isError"])
+            self.assertIn("exponential time", redos["content"][0]["text"])
+            self.assertLess(time.monotonic() - started, 5.0)  # answered at once, not after the regex ran
+            started = time.monotonic()
+            late = result_json(c.call("modelfinder_check_output", {"text": "prefix" + "a" * 30 + "!",
+                                                                   "checks": [{"type": "regex", "pattern": "^prefix(a+)+$"}]}))
+            self.assertFalse(late["passed"])  # stopped at the time limit; the server stays responsive
+            self.assertLess(time.monotonic() - started, 6.0)
 
             cand = {"id": "c1", "provider": "anthropic", "model": "claude-test", "api_key_env": "ANTHROPIC_API_KEY",
                     "price_per_million": None}
@@ -333,6 +378,15 @@ class McpProtocolTest(unittest.TestCase):
             self.assertEqual(created["required_env_vars"], ["ANTHROPIC_API_KEY"])
             self.assertEqual(created["unpriced_candidates"], ["c1"])
             self.assertEqual(created["data_protection"]["run_verdict"], "clear")
+            # results.json writes a candidate's unset fields as null; such candidates can be passed back in.
+            from_results = [dict(cand, base_url=None),
+                            {"id": "local", "provider": "openai_compatible", "model": "m", "api_key_env": None,
+                             "base_url": "http://localhost:8000/v1", "price_per_million": None}]
+            again = c.call("modelfinder_create_eval_config", {
+                "candidates": from_results,
+                "examples": [{"input": "hi", "checks": [{"type": "contains", "value": "hi"}]}]})
+            self.assertFalse(again["isError"], again["content"][0]["text"])
+            self.assertTrue(result_json(again)["valid"], result_json(again).get("error"))
 
             cfg = dict(created["config"])
             cfg["examples"] = [{"id": "e2", "input": "Customer email raj@example.com wants a refund",
@@ -344,10 +398,92 @@ class McpProtocolTest(unittest.TestCase):
             keyed = dict(cfg, candidates=[dict(cand, api_key="sk-123")])
             self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": keyed}))["valid"])
 
+            tagged = result_json(c.call("modelfinder_create_eval_config", {
+                "candidates": [cand], "examples": [{"id": "e1", "input": "Classify: refund", "tags": ["billing", "en"],
+                                                    "checks": [{"type": "contains", "value": "refund"}]}]}))
+            self.assertTrue(tagged["valid"], tagged.get("error"))
+            self.assertEqual(tagged["config"]["examples"][0]["tags"], ["billing", "en"])
+            dup = result_json(c.call("modelfinder_create_eval_config", {  # 9 raw tags, 2 distinct: valid
+                "candidates": [cand], "examples": [{"input": "x", "tags": ["a", "b"] * 4 + ["a"],
+                                                    "checks": [{"type": "contains", "value": "x"}]}]}))
+            self.assertTrue(dup["valid"], dup.get("error"))
+            ruled = result_json(c.call("modelfinder_create_eval_config", {
+                "candidates": [cand], "examples": tagged["config"]["examples"],
+                "eligibility": {"min_tag_pass_rate": {"billing": 0.9}, "require": ["cost"]}}))
+            self.assertTrue(ruled["valid"], ruled.get("error"))
+            self.assertEqual(ruled["config"]["eligibility"]["require"], ["cost"])
+            bad_rules = dict(ruled["config"], eligibility={"min_pass_rate": "high"})
+            self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_rules}))["valid"])
+            bad_tags = dict(tagged["config"], examples=[dict(tagged["config"]["examples"][0], tags=["Billing"])])
+            self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_tags}))["valid"])
+
             ranked = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results()}))
             self.assertEqual(ranked["recommendation"]["cheapest_passing"], "small")
             self.assertEqual(ranked["cascade"], ["small", "big"])
             self.assertEqual(ranked["dominated"], ["mid"])
+            # Version 2 results files are accepted the same way; unknown schemas are refused.
+            v2 = dict(sample_results(), schema="model-finder-eval/2", schema_version=2)
+            self.assertEqual(result_json(c.call("modelfinder_rank_eval_results", {"results": v2}))["cascade"],
+                             ["small", "big"])
+            self.assertEqual(result_json(c.call("modelfinder_generate_routing", {"results": v2}))["chain"],
+                             ["small", "big"])
+            # Eligibility rules passed to the tools: a latency limit drops 'big' (p95 200 ms) from ranking and routing.
+            fast = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                         "eligibility": {"min_pass_rate": 0.8, "max_p95_ms": 150}}))
+            self.assertEqual({r["id"]: r["eligibility"] for r in fast["ranked"]},
+                             {"small": "ineligible", "big": "ineligible", "mid": "ineligible"})
+            self.assertIsNone(fast["recommendation"]["cheapest_passing"])
+            self.assertEqual(fast["eligibility_rules"], {"min_pass_rate": 0.8, "max_p95_ms": 150.0})
+            relaxed = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                            "eligibility": {"min_pass_rate": 0.9}}))
+            self.assertEqual(relaxed["recommendation"]["cheapest_passing"], "big")
+            self.assertEqual(result_json(c.call("modelfinder_generate_routing", {
+                "results": sample_results(), "eligibility": {"min_pass_rate": 0.9}}))["chain"], ["big"])
+            self.assertTrue(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                     "eligibility": {"min_pass_rate": 2}})["isError"])
+            # Evidence report: works on a summary-only v1 file, says what is unknown, agrees with ranking.
+            rep = result_json(c.call("modelfinder_evidence_report", {"results": sample_results()}))
+            # Summary-only v1: 10 calls but no example records, so the example count is unknown, not zero.
+            self.assertEqual((rep["schema_version"], rep["unique_examples"], rep["tags"], rep["fingerprints"]),
+                             (1, None, [], "unknown"))
+            self.assertTrue(any("No per-call records" in n for n in rep["notes"]))
+            self.assertEqual({x["id"]: x["eligibility"]["status"] for x in rep["candidates"]},
+                             {r["id"]: r["eligibility"] for r in ranked["ranked"]})
+            self.assertEqual(rep["candidates"][0]["evidence_summary"], "no per-example evidence in these results")
+            self.assertEqual((rep["eligibility_rules"], ranked["eligibility_rules"]), ({}, {}))
+            strict = result_json(c.call("modelfinder_evidence_report", {
+                "results": sample_results(), "candidates": ["small"], "eligibility": {"min_example_pass_rate": 0.5}}))
+            self.assertEqual([x["id"] for x in strict["candidates"]], ["small"])
+            self.assertEqual(strict["candidates"][0]["eligibility"]["status"], "unknown")
+            self.assertTrue(c.call("modelfinder_evidence_report", {"results": sample_results(),
+                                                                   "candidates": ["nope"]})["isError"])
+            throttled = sample_results()
+            throttled["summary"][0].update(rate_limited=3, calls=13)
+            limited = result_json(c.call("modelfinder_rank_eval_results", {"results": throttled}))
+            self.assertEqual({r["id"]: r["rate_limited"] for r in limited["ranked"]}["small"], 3)
+            self.assertIn("Rate-limited attempts (HTTP 429) were not scored", limited["caveat"])
+            self.assertIn("| Rate-limited |", c.call("modelfinder_rank_eval_results",
+                                                     {"results": throttled})["content"][0]["text"])
+            gap = {x["id"]: x for x in result_json(c.call("modelfinder_evidence_report",
+                                                          {"results": throttled}))["candidates"]}["small"]
+            self.assertEqual(gap["rate_limited_attempts"], 3)
+            self.assertIn("3 rate-limited attempts", gap["evidence_gaps"])
+            md = c.call("modelfinder_evidence_report", {"results": sample_results()})["content"][0]["text"]
+            self.assertIn("| Model | Eligible | Attempt pass rate |", md)
+            self.assertIn("unknown number of unique examples", md)
+            self.assertNotIn("0 unique examples", md)
+            # Every rule's reason is shown, passing ones included, so an eligible verdict is explained too.
+            self.assertIn("Eligibility reasons (every rule, passed or not):", md)
+            self.assertIn("big: eligible — pass_threshold pass", md)
+            # Summary-only file: the recorded error count is kept as a known gap.
+            errs = dict(sample_results(), summary=[dict(r, errors=3) if r["id"] == "small" else r
+                                                   for r in sample_results()["summary"]])
+            small = [x for x in result_json(c.call("modelfinder_evidence_report", {"results": errs}))["candidates"]
+                     if x["id"] == "small"][0]
+            self.assertEqual((small["errored_attempts"], small["evidence_gaps"]), (3, "3 errored attempts (counted as failures)"))
+            self.assertIn("evidence_summary", json.dumps(ranked["ranked"][0]))
+            unknown = c.call("modelfinder_rank_eval_results", {"results": dict(v2, schema="model-finder-eval/9")})
+            self.assertTrue(unknown["isError"])
 
             routing = result_json(c.call("modelfinder_generate_routing", {
                 "results": sample_results(), "pii_policy": "block",
@@ -385,6 +521,8 @@ class McpProtocolTest(unittest.TestCase):
             page2 = result_json(c.call("modelfinder_audit_models", {"limit": 2, "offset": page1["pagination"]["next_offset"]}))
             self.assertFalse({m["id"] for m in page1["models"]} & {m["id"] for m in page2["models"]})
             total = page1["pagination"]["total"]
+            past = c.call("modelfinder_audit_models", {"offset": 10_000})
+            self.assertIn(f"Showing none of {total}: offset 10000 is past the end.", past["content"][0]["text"])
             self.assertEqual(page1["pagination"]["count"] + page2["pagination"]["count"] + max(0, total - 4), total)
             openai_only = result_json(c.call("modelfinder_audit_models", {"provider_family": "openai"}))
             self.assertTrue(openai_only["models"] and all(m["provider_family"] == "openai" for m in openai_only["models"]))
@@ -466,6 +604,178 @@ class RepoScanTest(unittest.TestCase):
         for bad in (0, 201, True, "3"):
             with self.assertRaises(core.ConfigError):
                 scan.extract_examples(self.repo, bad)
+
+
+    def test_file_cap_counts_only_files_the_scan_reads(self):
+        for i in range(30):
+            (self.repo / f"asset{i}.png").write_bytes(b"x")
+        old = scan.MAX_FILES
+        scan.MAX_FILES = 15
+        try:
+            audit = scan.audit_models(self.repo)
+        finally:
+            scan.MAX_FILES = old
+        self.assertFalse(audit["truncated"])
+        self.assertIn("gpt-4o-mini", {m["id"] for m in audit["models"]})
+
+    def test_walk_limit_counts_directories(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = 20
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertEqual(stats.get("truncated"), 1)
+
+    def test_walk_limit_counts_each_directory_once(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        entries = 1 + sum(len(d) + len(f) for _p, d, f in os.walk(self.repo))
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = entries  # exactly enough when nothing is counted twice
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertNotIn("truncated", stats)
+
+    def test_notebook_locations_are_file_lines(self):
+        cells = [{"cell_type": "markdown", "source": ["# Title\n"]},
+                 {"cell_type": "code", "source": ["import os\n", 'MODEL = "gpt-4o"\n']}]
+        text = json.dumps({"cells": cells, "nbformat": 4}, indent=1)
+        (self.repo / "nb.ipynb").write_text(text)
+        expected = next(n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l)
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{expected}"])
+
+    def test_notebook_locations_skip_same_text_elsewhere(self):
+        same = 'MODEL = "gpt-4o"\n'
+        cells = [{"cell_type": "markdown", "source": [same]},
+                 {"cell_type": "code", "outputs": [{"text": [same]}], "source": [same]},
+                 {"cell_type": "code", "source": ["import os\n", same]}]
+        text = json.dumps({"cells": cells}, indent=1)   # key order as written: outputs before source
+        (self.repo / "nb.ipynb").write_text(text)
+        hits = [n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l]
+        self.assertEqual(len(hits), 4)                   # markdown, output, code, code
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{hits[2]}", f"nb.ipynb:{hits[3]}"])
+
+    def test_compact_notebook_is_located_in_one_pass(self):
+        source = [f"v{i} = {i}\n" for i in range(30_000)] + ['MODEL = "gpt-4o"\n']
+        text = json.dumps({"cells": [{"cell_type": "code", "source": source}]})  # one physical line
+        started = time.monotonic()
+        lines = scan._notebook_code_lines(text)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(lines[-1], (1, 'MODEL = "gpt-4o"'))
+
+    def test_non_ascii_notebook_is_located_in_one_pass(self):
+        prose = {"cell_type": "markdown", "source": [f"Paragraph {i} caf\u00e9\n" for i in range(25_000)]}
+        code = {"cell_type": "code", "source": ['MODEL = "gpt-4o"  # caf\u00e9\n']}
+        for ensure_ascii in (False, True):
+            text = json.dumps({"cells": [prose, code]}, indent=1, ensure_ascii=ensure_ascii)
+            expected = next(n for n, l in enumerate(text.split("\n"), 1) if "gpt-4o" in l)
+            started = time.monotonic()
+            lines = scan._notebook_code_lines(text)
+            self.assertLess(time.monotonic() - started, 2.0)
+            self.assertEqual(lines, [(expected, 'MODEL = "gpt-4o"  # caf\u00e9')])
+
+    def test_unreadable_notebook_is_still_scanned(self):
+        (self.repo / "conflict.ipynb").write_text(
+            '{"cells": [\n<<<<<<< HEAD\n  "MODEL = \\"gpt-4o\\"\\n",\n=======\n')
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], ["conflict.ipynb:3"])
+
+    def test_unreadable_notebook_imports_are_found(self):
+        (self.repo / "cut.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": [\n  "from openai import OpenAI\\n",\n  "x = 1"\n')
+        sdks = {s["name"]: s for s in scan.audit_models(self.repo)["sdks"]}
+        self.assertIn("cut.ipynb:2", sdks["openai"]["locations"])   # app/llm.py imports openai too
+
+    def test_unreadable_notebook_skips_markdown_and_outputs(self):
+        (self.repo / "cut.ipynb").write_text("\n".join([
+            '{"cells": [', ' {', '  "cell_type": "markdown",', '  "source": [',
+            '   "from anthropic import Anthropic\\n",', '   "Try \\"grok-4\\" too."', '  ]', ' },',
+            ' {', '  "cell_type": "code",', '  "outputs": [', '   {"text": [',
+            '    "import cohere\\n"', '   ]}', '  ],', '  "source": [',
+            '   "import mistralai\\n",', '   "MODEL = \\"gpt-4o\\""', '']))
+        audit = scan.audit_models(self.repo)
+        located = lambda items: {i.get("name") or i["id"] for i in items
+                                 if any(l.startswith("cut.ipynb:") for l in i["locations"])}
+        self.assertEqual(located(audit["sdks"]), {"mistralai"})
+        self.assertEqual(located(audit["models"]), {"gpt-4o"})
+
+    def test_unreadable_notebook_line_with_long_whitespace_is_fast(self):
+        started = time.monotonic()
+        scan._raw_notebook_lines('"x"' + " " * 200_000 + "]")
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_line_numbers_ignore_unusual_line_breaks(self):
+        (self.repo / "app" / "paged.py").write_text('A = 1\x0cB = 2\u2028C = 3\nMODEL = "gpt-4.1-mini"\n')
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertIn("app/paged.py:2", models["gpt-4.1-mini"]["locations"])
+
+    def test_unreadable_one_line_notebook_keeps_code_before_markdown(self):
+        # A notebook saved on one line and cut off inside a later markdown cell: the code cell before it counts.
+        (self.repo / "cut.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": ["MODEL = \\"gpt-4o\\"\\n"], "outputs": '
+            '[{"text": ["\\"claude-haiku-4-5\\""]}]}, {"cell_type": "markdown", "source": ["Try \\"grok-4\\"')
+        located = {m["id"] for m in scan.audit_models(self.repo)["models"]
+                   if any(l.startswith("cut.ipynb:") for l in m["locations"])}
+        self.assertEqual(located, {"gpt-4o"})
+
+    def test_lone_carriage_returns_end_lines(self):
+        # Old Mac line endings: each lone "\r" ends a line, for numbering, imports and the long-line limit.
+        (self.repo / "app" / "mac.py").write_bytes(b'x = 1\rimport anthropic\rMODEL = "claude-sonnet-4-5"\r')
+        (self.repo / "app" / "big.py").write_bytes(b'x = 1\r' * 1000 + b'BIG = "gpt-4.1-nano"\r')
+        audit = scan.audit_models(self.repo)
+        models = {m["id"]: m for m in audit["models"]}
+        sdks = {s["name"]: s for s in audit["sdks"]}
+        self.assertIn("app/mac.py:3", models["claude-sonnet-4-5"]["locations"])
+        self.assertIn("app/mac.py:2", sdks["anthropic"]["locations"])
+        self.assertEqual(models["gpt-4.1-nano"]["locations"], ["app/big.py:1001"])
+
+    def test_notebooks_are_read_as_code(self):
+        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
+                "outputs": [{"text": ['printed "grok-4" here\n']}]}
+        single = {"cell_type": "code", "source": 'OTHER = "gpt-4.1"\n'}   # source as one string
+        prose = {"cell_type": "markdown", "source": ['We compared "o1" too.\n']}
+        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell, single, prose]}))  # compact, one line
+        (self.repo / "broken.ipynb").write_text('{"cells": [')
+        audit = scan.audit_models(self.repo)
+        models = {m["id"]: m for m in audit["models"]}
+        self.assertIn("gpt-4o", models)
+        self.assertIn("gpt-4.1", models)
+        self.assertNotIn("grok-4", models)   # appears only in a cell's output
+        self.assertNotIn("o1", models)       # appears only in a markdown cell
+        self.assertTrue(any(l.startswith("nb.ipynb:") for l in models["gpt-4o"]["locations"]))
+        self.assertIn("python import", {s["name"]: s for s in audit["sdks"]}["openai"]["found_as"])
+
+    def test_truncated_scan_is_reported_and_bad_results_do_not_stop_the_server(self):
+        client = StdioClient(self.repo, {"MODEL_FINDER_ROOT": str(self.repo)})
+        try:
+            client.initialize()
+            bad = sample_results()
+            bad["summary"][0]["median_latency_ms"] = "120"
+            reply = client.call("modelfinder_rank_eval_results", {"results": bad})
+            self.assertTrue(reply["isError"])
+            ok = client.call("modelfinder_rank_eval_results", {"results": sample_results()})
+            self.assertFalse(ok["isError"])
+        finally:
+            client.close()
+        code = ("import sys, importlib.util\n"
+                "spec = importlib.util.spec_from_file_location('srv', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+                "page = {'offset': 0, 'count': 0, 'total': 0, 'has_more': False}\n"
+                "r = {'root': 'x', 'models': [], 'sdks': [], 'skipped': {}, 'truncated': True,\n"
+                "     'files_scanned': 0, 'pagination': page, 'notes': []}\n"
+                "print(m.md_audit(r))\n")
+        proc = subprocess.run([sys.executable, "-I", "-c", code, str(SERVER)], capture_output=True, text=True,
+                              timeout=30)
+        self.assertIn("Scan incomplete", proc.stdout, proc.stderr)
 
 
 class HelpersTest(unittest.TestCase):

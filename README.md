@@ -11,10 +11,11 @@
   <img alt="dependencies: none" src="https://img.shields.io/badge/dependencies-none-1c1b19?labelColor=f3f0e8">
   <img alt="MCP: local stdio" src="https://img.shields.io/badge/MCP-local%20stdio-cd462a?labelColor=f3f0e8">
   <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-1c1b19?labelColor=f3f0e8"></a>
-  <a href="https://socket.dev/pypi/package/model-finder-mcp"><img alt="Socket" src="https://badge.socket.dev/pypi/package/model-finder-mcp/1.3.7?artifact_id=tar-gz"></a>
+  <a href="https://socket.dev/pypi/package/model-finder-mcp"><img alt="Socket" src="https://badge.socket.dev/pypi/package/model-finder-mcp/1.4.0?artifact_id=tar-gz"></a>
   <a href="https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness"><img alt="Glama" src="https://img.shields.io/badge/Glama-tool%20quality%20A-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://mcprush.com/to/model-finder-mcp?ref=badge"><img alt="Model Finder MCP on mcprush" src="https://mcprush.com/badge/model-finder-mcp/score.svg" height="20"></a>
   <a href="https://mcpnav.net/server/model-finder/"><img alt="Listed on MCPNav" src="https://mcpnav.net/badge/model-finder.svg" height="20"></a>
+  <a href="https://www.producthunt.com/products/model-finder-mcp"><img alt="Product Hunt" src="https://img.shields.io/badge/Product%20Hunt-launched-1c1b19?labelColor=f3f0e8"></a>
 </p>
 
 <p align="center">
@@ -23,8 +24,12 @@
 </p>
 
 <p align="center">
+  <a href="docs/GETTING-STARTED.md">New here? Start here</a> &nbsp;·&nbsp;
+  <a href="#demo">Demo</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#see-it">See it</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-140">What's new</a> &nbsp;·&nbsp;
   <a href="#mcp-tools">MCP tools</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
@@ -34,7 +39,52 @@
 <!-- mcp-name: co.indigloo/model-finder -->
 
 > [!NOTE]
-> **Runs locally.** Model Finder is a set of four Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+> **Runs locally.** Model Finder is a set of five Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+
+## Demo
+
+<p align="center">
+  <a href="assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence, generating a cheapest-first route and choosing a successor for a retiring model" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
+</p>
+
+<sub>One real session: audit → draft tests → set the bar → evaluate → rank → evidence → route, then a retiring model and its replacements. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="docs/WALKTHROUGH.md">walkthrough</a>.</sub>
+
+<details>
+<summary><b>Detailed example: what the demo does, step by step</b></summary>
+
+The sample repo's ticket triage service: which model should sort support tickets into `billing`, `refund`, `bug` or `other`?
+
+1. **Audit.** *"Which AI models does this repo use?"* `modelfinder_audit_models` finds 10 model IDs with file:line locations. These include `claude-sonnet-4-5` in `services/triage/classify.py`, and old IDs such as `claude-2.1` in `legacy/old_bot.py`.
+2. **Draft tests.** *"Draft eval examples from our test files."* Six tickets from `evals/tickets.jsonl` become examples. Five drafts are dropped before you see them, because they held an email address, a phone number, a PAN or an access key.
+3. **Set the bar.** Each reply must be JSON with the right `category`, and the rule is `{"min_pass_rate": 0.9, "max_p95_ms": 1000}`. `modelfinder_create_eval_config` checks the config before any paid call: 36 calls (3 models × 6 tickets × 2 repeats), one API key to set, every price verified, no personal data. ([config](docs/examples/ticket-triage/triage-eval.json))
+4. **Evaluate.** `eval_models.py` runs the 36 calls with your key:
+
+| Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Rate-limited | Median latency | p95 latency | Total cost | Cost / passing attempt |
+|---|---|---|---|---|---|---|---|---|---|
+| mini | `mini-model` | 10/12 (83%) | 5/6 (83%) | 0 | 0 | 51 ms | 53 ms | $0.000202 | $0.000020 |
+| standard ✅ | `std-model` | 12/12 (100%) | 6/6 (100%) | 0 | 0 | 122 ms | 124 ms | $0.000806 | $0.000067 |
+| premium ✅ | `big-model` | 12/12 (100%) | 6/6 (100%) | 0 | 0 | 351 ms | 354 ms | $0.006048 | $0.000504 |
+
+5. **Rank.** `mini` is cheapest per call but filed *"Exported PDF invoices are missing the GST number"* as `billing` both times (83% < 90%), so it is ineligible. **`standard` is the cheapest model that meets the bar.** `premium` costs about 7.5× more per passing answer for the same reliability.
+6. **Evidence.** 6 unique examples × 2 repeats, 12 completed attempts per model, and per-tag results (`mini`: `bug` 2/3). That's enough for a smoke test, not for production; add more real tickets first.
+7. **Route.** `standard` first and `premium` as the fallback, with guards that every reply is JSON with a known category. For *"My card was charged twice this month."* the router returns `{"category": "billing"}` from `standard`, with no escalation.
+
+**Example 2: the model in use is retiring.** The same tickets are run with a 90-day retirement window. Each candidate's `lifecycle` comes from the provider's deprecations page. ([config](docs/examples/ticket-triage/migrate-eval.json))
+
+| Model | Pass rate | Eligible | Cost per pass | Open rules |
+|---|---|---|---|---|
+| successor-a | 100% | eligible | $0.000084 | - |
+| successor-c | 100% | unknown | $0.000034 | min_days_before_retirement: no verified retirement date (add lifecycle from the provider's deprecations page) |
+| successor-b | 100% | ineligible | $0.000050 | min_days_before_retirement: retires 2027-02-15 (61 days from 2026-12-16), needs at least 90 days |
+| current | 100% | ineligible | $0.000134 | min_days_before_retirement: retires 2027-01-31 (46 days from 2026-12-16), needs at least 90 days |
+
+All four classified every ticket correctly; the retirement rule decides. `successor-c` is cheapest but unverified, so it is `unknown`, never a silent pass.
+
+Full output of every step: [walkthrough](docs/WALKTHROUGH.md) · configs and results: [docs/examples/ticket-triage](docs/examples/ticket-triage/) · re-run all of it offline: `python3 docs/scripts/record_walkthrough.py . /tmp/mf-demo`
+
+</details>
+
+**New to this?** [Getting started](docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](docs/WALKTHROUGH.md) follows two full examples with the real output of every step.
 
 ## How it works
 
@@ -45,9 +95,10 @@ flowchart LR
     C --> D["Rank<br/><sub>cost per passing answer</sub>"]
     D --> E["Route<br/><sub>cheapest first, escalate on failure</sub>"]
     F["Size<br/><sub>weights + KV cache vs your GPU</sub>"] -.-> C
+    G["Migrate<br/><sub>retiring model → tested replacement</sub>"] -.-> A
     classDef step fill:#f3f0e8,stroke:#1c1b19,color:#1c1b19;
     classDef pick fill:#f3f0e8,stroke:#cd462a,color:#cd462a;
-    class A,B,C,E,F step;
+    class A,B,C,E,F,G step;
     class D pick;
 ```
 
@@ -57,8 +108,34 @@ flowchart LR
 | `eval-models` | Runs your examples against shortlisted models and measures pass rate, latency, and billed cost with your own keys. |
 | `route-models` | Builds a cheapest-first routing setup: a standalone router with quality guards plus a LiteLLM config. |
 | `size-local-model` | Estimates memory for weights and KV cache and compares it with your hardware. |
+| `migrate-model` | Plans a move off a retiring model: finds where it's used, tests replacements on your examples with a retirement-window rule, and plans the switch. |
 
 Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](DATA-PROTECTION.md) for how this maps to India's DPDP Act.
+
+## See it
+
+<table>
+  <tr>
+    <td><img alt="Rank: four candidate models ordered by cost per passing answer; the cheapest one meeting the 90% threshold is highlighted" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/1-rank.png"></td>
+    <td><img alt="Audit: model IDs found in a sample repository with file and line locations and hard-coded IDs flagged" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/2-audit.png"></td>
+  </tr>
+  <tr>
+    <td><img alt="Evaluate: an eval config with examples, checks and candidates, validated before any paid call" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/3-evaluate.png"></td>
+    <td><img alt="Route: a cheapest-first chain with quality guards, and the LiteLLM fallback config generated from it" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/4-route.png"></td>
+  </tr>
+</table>
+
+<sub>Illustrative: synthetic candidates and costs, run through Model Finder 1.4.0's own tools; the audit scans the sample repository in <code>evaluations/fixture-repo</code>. Not a provider benchmark.</sub>
+
+## What's new in 1.4.0
+
+- **Your quality bar, explicitly**: `eligibility` rules in the eval config: attempt, example and per-tag pass rates, p50/p95 latency limits, required cost/usage/latency evidence, and a minimum number of days before a model retires. Each model comes out `eligible`, `ineligible` or `unknown`, with every reason listed. Missing evidence is never a pass.
+- **How much evidence backs a pick**: results record example tags and fingerprints; the new `modelfinder_evidence_report` tool shows unique examples vs repeats vs completed attempts, gaps and per-tag figures.
+- **Quota is not quality**: a final HTTP 429 is counted as rate-limited, not as a failure, in results, ranking and the evidence report.
+- **Retiring models**: the new `migrate-model` skill finds where a retiring model is used, tests replacements on your examples with a retirement-window rule, and plans the switch without making it.
+- **Stricter MCP inputs**: every tool call is checked against its declared input schema before any tool code runs.
+
+Full list in the [CHANGELOG](CHANGELOG.md).
 
 ## Install
 
@@ -71,8 +148,8 @@ Requires Python 3.9+ on your PATH as `python3` (see [Windows](#windows)). Nothin
 | **GitHub Copilot CLI** | `copilot plugin marketplace add Abhiindigloo/EvalHarness` then `copilot plugin install model-finder@model-finder` | ✅ | ✅ via `mcp.json` |
 | **Gemini CLI** | `gemini extensions install https://github.com/Abhiindigloo/EvalHarness` | ✅ | ✅ via `gemini-extension.json` |
 | **Cursor** | Plugin with skills: [cursor.directory/plugins/model-finder](https://cursor.directory/plugins/model-finder), or clone into `~/.cursor/plugins/local/model-finder` and reload the window | ✅ | ✅ via `mcp.json` or `.cursor-plugin/plugin.json` → `.mcp.json` |
-| **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjMuNyJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.3.7`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
-| **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.3.7` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
+| **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjQuMCJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.4.0`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
+| **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.4.0` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
 | **VS Code, JetBrains, Windsurf, others** | Add the server to the client's MCP settings ([manual setup](#manual-mcp-setup)) | — | ✅ |
 | **Other Agent Skills clients** | Copy `skills/<name>/` into the client's skills directory | ✅ | — |
 
@@ -139,7 +216,7 @@ Codex, Copilot CLI and Cursor start the server as `./mcp/server.py`, which relie
 
 ## MCP tools
 
-Ten read-only tools, so the same features work as tools in every supported IDE:
+Eleven read-only tools, so the same features work as tools in every supported IDE:
 
 | Tool | What it does |
 |---|---|
@@ -147,6 +224,7 @@ Ten read-only tools, so the same features work as tools in every supported IDE:
 | `modelfinder_draft_eval_examples` | Drafts eval examples from prompt files and fixtures, dropping anything with personal data or secrets |
 | `modelfinder_create_eval_config` · `modelfinder_validate_eval_config` | Builds and checks an eval config: call count, env var names, unpriced models, guard verdict |
 | `modelfinder_check_output` | Tests a reply against eval checks or routing guards |
+| `modelfinder_evidence_report` | How much evidence backs each result: examples vs repeats vs attempts, gaps, per-tag figures and eligibility reasons |
 | `modelfinder_rank_eval_results` | Ranks results by cost per passing answer, with the cost/reliability cascade |
 | `modelfinder_generate_routing` | Returns routing.json and a LiteLLM config from eval results |
 | `modelfinder_estimate_cost` | Monthly token cost and cost per accepted result |
@@ -156,6 +234,8 @@ Ten read-only tools, so the same features work as tools in every supported IDE:
 Every tool returns a readable markdown summary by default and the full result as structured JSON (`response_format: "json"` puts the JSON in the text too). Large results are paginated (`limit`, `offset`, `has_more`, `next_offset`), `modelfinder_audit_models` can filter by provider family or hard-coded IDs, and unknown arguments are rejected with the list of valid ones. The server never opens a network connection, never reads API keys and never writes files. Only `eval_models.py` and the generated `router.py` call model providers, with your keys, when you run them.
 
 ## Quick start
+
+First time? Follow [Getting started](docs/GETTING-STARTED.md), then see a full session in the [walkthrough](docs/WALKTHROUGH.md).
 
 In your IDE, ask: *"Audit which AI models this repo uses, then draft evals from our prompts and test whether a cheaper model passes."* The assistant uses the MCP tools to audit and draft, agrees checks with you, and asks before the paid run.
 
@@ -171,6 +251,14 @@ python3 skills/eval-models/scripts/eval_models.py my-eval.json --out results
 python3 skills/route-models/scripts/make_routing.py --results results/results.json --guards guards.json --out routing
 python3 routing/router.py routing/routing.json "your prompt"
 ```
+
+**Set your own quality bar** (optional; without it, `pass_threshold` decides). In the eval config:
+
+```json
+"eligibility": {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.95}, "max_p95_ms": 2000, "require": ["cost"]}
+```
+
+Re-rank or route saved results under different rules with `make_routing.py --eligibility rules.json`, or the `eligibility` argument of the rank, routing and evidence-report tools.
 
 **Size a local model:**
 
@@ -191,7 +279,7 @@ End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, a
 
 [![Model Finder MCP server](https://mcprush.com/badge/model-finder-mcp/card.svg)](https://mcprush.com/to/model-finder-mcp?ref=badge)
 
-Also on [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
+Also on [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
 
 ## Sponsor
 
