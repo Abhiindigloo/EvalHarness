@@ -34,7 +34,7 @@
 <!-- mcp-name: co.indigloo/model-finder -->
 
 > [!NOTE]
-> **Runs locally.** Model Finder is a set of four Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+> **Runs locally.** Model Finder is a set of five Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
 
 ## How it works
 
@@ -57,6 +57,7 @@ flowchart LR
 | `eval-models` | Runs your examples against shortlisted models and measures pass rate, latency, and billed cost with your own keys. |
 | `route-models` | Builds a cheapest-first routing setup: a standalone router with quality guards plus a LiteLLM config. |
 | `size-local-model` | Estimates memory for weights and KV cache and compares it with your hardware. |
+| `migrate-model` | Plans a move off a retiring model: finds where it's used, tests replacements on your examples with a retirement-window rule, and plans the switch. |
 
 Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](DATA-PROTECTION.md) for how this maps to India's DPDP Act.
 
