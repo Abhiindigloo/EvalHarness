@@ -757,6 +757,17 @@ class PackagingTest(unittest.TestCase):
             self.assertTrue(desc and 50 < len(desc.group(1)) <= 1024, f"{skill.name} description length")
             self.assertLess(len(text.splitlines()), 500)
 
+    def test_every_skill_is_listed(self):
+        # A skill missing from these files is invisible to Codex, Gemini CLI or README readers.
+        names = sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+        for doc in ("AGENTS.md", "GEMINI.md", "README.md", "PRIVACY.md", "DATA-PROTECTION.md"):
+            text = (ROOT / doc).read_text()
+            for name in names:
+                self.assertIn(name, text, f"{name} missing from {doc}")
+        for doc in ("AGENTS.md", "GEMINI.md"):
+            for name in names:
+                self.assertIn(f"skills/{name}/SKILL.md", (ROOT / doc).read_text(), f"{name} link missing from {doc}")
+
     def test_manifests_consistent(self):
         versions = set()
         for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
