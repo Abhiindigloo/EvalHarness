@@ -562,8 +562,18 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     `retires_on` is null (official page checked, no retirement announced) passes."""
     rule = RETIREMENT_RULE
     if isinstance(lifecycle, dict) and "retires_on" in lifecycle and lifecycle["retires_on"] is None:
+        # Rows of a supplied results.json are not validated, so the evidence is checked here too:
+        # "none announced" counts only with the page it came from and the date it was checked.
+        source, checked = lifecycle.get("source"), lifecycle.get("checked")
+        try:
+            verified = isinstance(source, str) and bool(source.strip()) and bool(datetime.date.fromisoformat(checked))
+        except (TypeError, ValueError):
+            verified = False
+        if not verified:
+            return {"rule": rule, "outcome": "unknown",
+                    "detail": "lifecycle says no retirement is announced but lacks source or checked date"}
         return {"rule": rule, "outcome": "pass",
-                "detail": f"no retirement announced (official page checked {lifecycle.get('checked')})"}
+                "detail": f"no retirement announced (official page checked {checked})"}
     try:
         retires = datetime.date.fromisoformat(lifecycle["retires_on"])
     except (TypeError, KeyError, ValueError):

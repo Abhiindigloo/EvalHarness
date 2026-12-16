@@ -549,6 +549,13 @@ class EligibilityTest(unittest.TestCase):
         none = self.retirement(None)
         self.assertEqual(none["status"], "eligible")
         self.assertIn("no retirement announced (official page checked 2026-12-15)", none["reasons"][0]["detail"])
+        # A results row is not validated, so a bare or half-filled "none announced" must not pass.
+        for partial in ({"retires_on": None}, {"retires_on": None, "source": " ", "checked": "2026-12-15"},
+                        {"retires_on": None, "source": "https://example.com/d"},
+                        {"retires_on": None, "source": "https://example.com/d", "checked": "soon"}):
+            row = dict(self.row(), lifecycle=partial)
+            v = self.verdict({"min_days_before_retirement": 90, "as_of": "2026-12-15"}, row=row)
+            self.assertEqual(v["status"], "unknown", partial)
         ok = {"retires_on": None, "source": "https://example.com/deprecations", "checked": "2026-12-15"}
         self.assertEqual(core.validate_lifecycle(ok, "c"), ok)
         for bad in ({"source": "https://example.com/deprecations", "checked": "2026-12-15"},  # key missing
