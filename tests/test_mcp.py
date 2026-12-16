@@ -660,6 +660,17 @@ class RepoScanTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2.0)
         self.assertEqual(lines[-1], (1, 'MODEL = "gpt-4o"'))
 
+    def test_non_ascii_notebook_is_located_in_one_pass(self):
+        prose = {"cell_type": "markdown", "source": [f"Paragraph {i} caf\u00e9\n" for i in range(25_000)]}
+        code = {"cell_type": "code", "source": ['MODEL = "gpt-4o"  # caf\u00e9\n']}
+        for ensure_ascii in (False, True):
+            text = json.dumps({"cells": [prose, code]}, indent=1, ensure_ascii=ensure_ascii)
+            expected = next(n for n, l in enumerate(text.split("\n"), 1) if "gpt-4o" in l)
+            started = time.monotonic()
+            lines = scan._notebook_code_lines(text)
+            self.assertLess(time.monotonic() - started, 2.0)
+            self.assertEqual(lines, [(expected, 'MODEL = "gpt-4o"  # caf\u00e9')])
+
     def test_unreadable_notebook_is_still_scanned(self):
         (self.repo / "conflict.ipynb").write_text(
             '{"cells": [\n<<<<<<< HEAD\n  "MODEL = \\"gpt-4o\\"\\n",\n=======\n')

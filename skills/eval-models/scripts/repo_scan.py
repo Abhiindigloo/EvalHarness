@@ -180,16 +180,24 @@ _NOTEBOOK_SEARCH_MISSES = 50
 _SOURCE_KEY_RE = re.compile(r'(?<!\\)"source"\s*:')
 
 
-def _find_from(text: str, line: str, pos: int) -> Tuple[int, int]:
+def _find_from(text: str, line: str, pos: int, ascii_only: bool) -> Tuple[int, int]:
     """(start, end) of the first place at or after `pos` where `line` sits in the file as JSON string
-    content, or (-1, pos)."""
-    best = -1
-    end = pos
-    for needle in {json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1]}:
-        at = text.find(needle, pos)
-        if at != -1 and (best == -1 or at < best):
-            best, end = at, at + len(needle)
-    return best, end
+    content, or (-1, pos).
+
+    A file is written with non-ASCII characters either escaped or as they are. Only the form the file
+    can hold is searched to the end; the other is looked for no further than the first one's match, so
+    a form that is absent does not cost a scan of the rest of the file for every line."""
+    escaped = json.dumps(line)[1:-1]
+    if ascii_only or line.isascii():
+        at = text.find(escaped, pos)
+        return (at, at + len(escaped)) if at != -1 else (-1, pos)
+    raw = json.dumps(line, ensure_ascii=False)[1:-1]
+    at = text.find(raw, pos)
+    limit = at + len(raw) if at != -1 else pos + 4 * len(escaped) + 4096
+    other = text.find(escaped, pos, limit)
+    if other != -1 and (at == -1 or other < at):
+        return other, other + len(escaped)
+    return (at, at + len(raw)) if at != -1 else (-1, pos)
 
 
 def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
@@ -208,6 +216,7 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
     if not isinstance(cells, list):
         return None
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+    ascii_only = text.isascii()
     pos = misses = 0
     lineno = 1
     lines: List[Tuple[int, str]] = []
@@ -225,7 +234,7 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
         is_code = cell.get("cell_type") == "code"
         for line in source.splitlines():
             if line.strip() and misses < _NOTEBOOK_SEARCH_MISSES:
-                start, end = _find_from(text, line, pos)
+                start, end = _find_from(text, line, pos, ascii_only)
                 if start == -1:
                     misses += 1
                 else:
