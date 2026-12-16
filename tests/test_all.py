@@ -540,6 +540,18 @@ class EligibilityTest(unittest.TestCase):
 
     def test_retirement_missing_date_is_unknown_and_failure_wins(self):
         self.assertEqual(self.retirement(None, lifecycle=False)["status"], "unknown")
+
+    def test_retirement_none_announced_passes_when_verified(self):
+        none = self.retirement(None)
+        self.assertEqual(none["status"], "eligible")
+        self.assertIn("no retirement announced (official page checked 2026-12-15)", none["reasons"][0]["detail"])
+        ok = {"retires_on": None, "source": "https://example.com/deprecations", "checked": "2026-12-15"}
+        self.assertEqual(core.validate_lifecycle(ok, "c"), ok)
+        for bad in ({"source": "https://example.com/deprecations", "checked": "2026-12-15"},  # key missing
+                    {"retires_on": None, "checked": "2026-12-15"},                           # no source
+                    {"retires_on": None, "source": "https://example.com/deprecations"}):     # no check date
+            with self.assertRaises(core.ConfigError, msg=bad):
+                core.validate_lifecycle(bad, "c")
         row = self.row(pass_rate=0.5, passed=3)
         v = self.verdict({"min_pass_rate": 0.9, "min_days_before_retirement": 30}, row=row)
         self.assertEqual(v["status"], "ineligible")
@@ -587,6 +599,18 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(report["status"], "unknown")
         self.assertFalse(core.row_is_eligible(ranked))
 
+
+    def test_unverified_lifecycle_from_results_is_unknown(self):
+        # Rows read from any results.json are not validated: a lifecycle without source and checked never passes.
+        for lc in ({"retires_on": None}, {"retires_on": None, "source": "https://x/d"},
+                   {"retires_on": "2099-01-01"}, {"retires_on": None, "source": " ", "checked": "2026-12-15"}):
+            row = self.row(); row["lifecycle"] = lc
+            v = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+            self.assertEqual(v["status"], "unknown", lc)
+        row = self.row(); row["lifecycle"] = {"retires_on": None, "source": "https://x/d", "checked": "2026-12-15"}
+        ok = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+        self.assertEqual(ok["status"], "eligible")
+        self.assertIn("checked 2026-12-15", ok["reasons"][0]["detail"])
 
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
