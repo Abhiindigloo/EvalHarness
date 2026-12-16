@@ -1,7 +1,7 @@
-# modelfinder.indigloo.co
+# Model Finder on GitHub Pages
 
-Static landing page for [Model Finder](https://github.com/Abhiindigloo/EvalHarness). This `site` branch is deployed by Cloudflare Pages; it is kept off `main` so the plugin that directories scan stays unchanged.
+[The live site](https://abhiindigloo.github.io/EvalHarness/) is served from the root of the `claude/site-pages` branch of [EvalHarness](https://github.com/Abhiindigloo/EvalHarness). Target that branch for site updates. No build step is needed.
 
-- No build step: Cloudflare Pages serves this folder as is (build command empty, output directory `/`).
-- No analytics, cookies or third-party requests. Fonts are self-hosted (Instrument Serif, Instrument Sans, Geist Mono; SIL OFL, licences in `fonts/`).
-- `_headers` sets the security headers and caching.
+When updating installation examples, check the pinned package against `server.json` on the release tag. The package runs locally over stdio. GitHub Pages hosts only the website.
+
+Fonts are self-hosted (Instrument Serif, Instrument Sans, Geist Mono). See `fonts/` for licenses. GitHub Pages does not apply Cloudflare’s `_headers` file.
