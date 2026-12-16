@@ -634,7 +634,7 @@ _CANDIDATE = {"type": "object", "required": ["id", "provider", "model"], "proper
     "base_url": {"type": "string", "description": "HTTPS endpoint (http only for localhost). Required for openai_compatible."},
     "price_per_million": {"type": ["object", "null"], "description": "{input, output, cached_input?, source, checked} "
                           "in USD per million tokens from the official pricing page, or null if not verified."},
-    "lifecycle": {"type": ["object", "null"], "description": "{retires_on: YYYY-MM-DD, source, checked: YYYY-MM-DD} "
+    "lifecycle": {"type": ["object", "null"], "description": "{retires_on: YYYY-MM-DD or null if none is announced, source, checked: YYYY-MM-DD} "
                   "from the provider's official deprecations page for this exact route, or null if not verified. "
                   "Used by the min_days_before_retirement eligibility rule."}}}
 _RESULTS = {"type": "object", "description": "The full results.json object written by eval_models.py."}

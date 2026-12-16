@@ -11,7 +11,7 @@ Step 1 of 1.4.0: results schema v2.
 
 Step 2b of 1.4.0: model retirement as an eligibility rule.
 
-- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically.
+- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically. `"retires_on": null` records that the page was checked and announces no retirement date; it passes the retirement rule, while `lifecycle: null` (not verified) stays `unknown`.
 - **`min_days_before_retirement` rule** (optional `as_of`): a model retiring sooner, or already retired, is `ineligible`; no verified date is `unknown`, never eligible. Ranking, recommendation and routing pick it up through the shared evaluator.
 - **Saved verdicts don't drift**: without `as_of`, `eval_models.py` judges the rule on the run's date and stores that date with the rules, so re-ranking an old results.json gives the same verdict. `summary.md` lists the rule in its Eligibility line.
 
