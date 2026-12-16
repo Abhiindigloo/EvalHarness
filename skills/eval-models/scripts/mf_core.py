@@ -24,6 +24,8 @@ import math
 import os
 import re
 import statistics
+import subprocess
+import sys
 import time
 import unicodedata
 import urllib.error
@@ -312,8 +314,7 @@ def validate_settings(raw: Any) -> Settings:
 
 
 
-_PROBE_BASE_CHARS = ("a", "x", "0", " ", "-", ".")
-_MAX_NESTED_REPEAT = 100
+REGEX_PROBE_TIMEOUT_S = 3.0
 
 try:  # the regex parser moved in Python 3.11; importing the old name there only adds a warning
     import re._constants as _sre_c  # type: ignore[import-not-found]
@@ -324,76 +325,94 @@ except ImportError:  # Python 3.9-3.10
 
 _REPEAT_OPS = {_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT} | ({_sre_c.POSSESSIVE_REPEAT}
                                                          if hasattr(_sre_c, "POSSESSIVE_REPEAT") else set())
+_NESTED_PARTS = {_sre_c.BRANCH, _sre_c.ASSERT, _sre_c.ASSERT_NOT, _sre_c.GROUPREF, _sre_c.GROUPREF_EXISTS} \
+    | _REPEAT_OPS
 
 
-def _variable_under_count(items: Any, multiplier: int = 1) -> bool:
-    """True if a variable-width part sits inside fixed repeat counts whose product exceeds _MAX_NESTED_REPEAT.
+def _children(op: Any, av: Any) -> List[Any]:
+    """The sub-patterns directly inside one parsed node."""
+    if op in _REPEAT_OPS:
+        return [av[2]]
+    if op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT):
+        return [av[-1]]
+    if op is _sre_c.BRANCH:
+        return list(av[1])
+    if op is _sre_c.GROUPREF_EXISTS:
+        return [p for p in av[1:] if p is not None]
+    if op is getattr(_sre_c, "ATOMIC_GROUP", None):
+        return [av]
+    return []
 
-    For example (a*){101} or ((a*){100}){100}: the work for even a one-character reply multiplies with those
-    counts, so such a pattern cannot be probed safely and is rejected without running it. Fixed-width
-    repetition such as (a{2}){500} matches one way only and is kept. Unbounded repeats such as (a+)+ grow with
-    the reply's length instead, which the probe measures safely."""
+
+def _has_part(items: Any, ops: Any) -> bool:
+    return any(op in ops or any(_has_part(child, ops) for child in _children(op, av)) for op, av in items)
+
+
+def _repeats_a_complex_part(items: Any) -> bool:
+    """True if some repeat wraps another repeat, an alternation, a lookaround or a backreference.
+
+    Only such patterns can backtrack exponentially: (a+)+, (a|aa)*, (?:(?=a)|(?=a)){100}. A pattern without
+    one, such as ^INV-\\d+$ or "category":\\s*"(billing|refund)", matches in time bounded by the reply's length."""
     for op, av in items:
-        if op in _REPEAT_OPS:
-            low, high, sub = av
-            body_low, body_high = sub.getwidth()
-            if (low != high or body_low != body_high) and multiplier > _MAX_NESTED_REPEAT:
-                return True
-            inner = multiplier if high == _sre_c.MAXREPEAT else min(multiplier * max(high, 1), 10 ** 9)
-            if _variable_under_count(sub, inner):
-                return True
-        elif op is _sre_c.BRANCH:
-            alternatives = av[1]
-            if multiplier > _MAX_NESTED_REPEAT and len({alt.getwidth() for alt in alternatives}) > 1:
-                return True
-            if any(_variable_under_count(alt, multiplier) for alt in alternatives):
-                return True
-        elif op is _sre_c.SUBPATTERN or op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT):
-            if _variable_under_count(av[-1], multiplier):
-                return True
-        elif op is getattr(_sre_c, "ATOMIC_GROUP", None):
-            if _variable_under_count(av, multiplier):
-                return True
+        if op in _REPEAT_OPS and av[1] > 1 and _has_part(av[2], _NESTED_PARTS):
+            return True
+        if any(_repeats_a_complex_part(child) for child in _children(op, av)):
+            return True
     return False
+
+
+# Runs in a separate Python process, so a pathological pattern can be stopped by a timeout: Python's re cannot
+# be interrupted from inside the process. Prints "slow" if the match time grows exponentially with the length
+# of a run of one character the pattern uses (or a common one), ending in a character that forces a failed
+# match; "ok" otherwise. Over 6 characters even slow exponential growth such as (a|aa)+ is about 17-fold,
+# while cubic growth at these lengths is under 3-fold.
+_PROBE_SCRIPT = """
+import json, re, sys, time
+pattern, flags = json.loads(sys.stdin.read())
+rx = re.compile(pattern, flags)
+def took(text):
+    started = time.perf_counter()
+    rx.search(text)
+    return time.perf_counter() - started
+chars = {c for c in pattern if c.isalnum() or c in " _-.,:;/@#"} | set("ax0 -.")
+for char in sorted(chars)[:40]:
+    for tail in ("!", "\\n"):
+        times = []
+        for length in range(1, 23):
+            spent = took(char * length + tail)
+            if spent > 0.001:
+                spent = min(spent, took(char * length + tail))
+            if spent > 0.001:
+                before = times[-6] if len(times) >= 6 else (times[0] if times else 0.0)
+                if spent > 6 * max(before, 1e-5):
+                    print("slow")
+                    sys.exit(0)
+                break
+            times.append(spent)
+print("ok")
+"""
 
 
 def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
-    """True if the regex can take exponential time on some replies, judged on short probes.
+    """True if the regex can take exponential time on some replies, or could not be shown not to.
 
-    Python's `re` has no timeout, so a pattern such as (a+)+$ can hang a run, the router or the MCP server on
-    one unlucky reply. A variable-width part inside fixed repeat counts that multiply past a hundred, such
-    as (a*){101}, is rejected without running it (fixed-width repetition such as (a{2}){500} is kept). Otherwise each probe is a run of one character the pattern uses (plus a few
-    common ones) ending in a character that forces a failed match, tried at lengths 1, 2, 3 and so on. The
-    probe stops at the first length that takes over a millisecond, so a bad pattern costs at most one
-    growth step past that; if the time grew more than sixfold over the last 6 characters, the pattern is
-    rejected. Over 6 characters even slow exponential growth, such as (a|aa)+, is about 17-fold, while cubic
-    growth at these lengths is under 3-fold; linear patterns never reach a millisecond here."""
+    Python's re has no timeout, so a pattern such as (a+)+$ could hang a run, the router or the MCP server on
+    one unlucky reply. A pattern in which no repeat wraps another repeat, an alternation, a lookaround or a
+    backreference is accepted at once. Any other pattern is probed in a separate Python process with a hard
+    time limit (REGEX_PROBE_TIMEOUT_S): it is rejected if its match time grows exponentially on short inputs,
+    if the probe does not finish in time, or if the probe cannot be run."""
     try:
-        if _variable_under_count(_sre_parse.parse(compiled.pattern, compiled.flags)):
-            return True
-    except Exception:  # the parser is internal; never block a pattern re.compile accepted on its account
+        if not _repeats_a_complex_part(_sre_parse.parse(compiled.pattern, compiled.flags)):
+            return False
+    except Exception:  # the parser is internal; if it fails, fall through to the probe
         pass
-    chars = {c for c in compiled.pattern if c.isalnum() or c in " _-.,:;/@#"} | set(_PROBE_BASE_CHARS)
-    for char in sorted(chars)[:40]:
-        for tail in ("!", "\n"):
-            times: List[float] = []
-            for length in range(1, 23):
-                took = _time_search(compiled, char * length + tail)
-                if took > 0.001:
-                    took = min(took, _time_search(compiled, char * length + tail))  # a pause, not the pattern?
-                if took > 0.001:
-                    before = times[-6] if len(times) >= 6 else times[0] if times else 0.0
-                    if took > 6 * max(before, 1e-5):
-                        return True
-                    break
-                times.append(took)
-    return False
-
-
-def _time_search(compiled: "re.Pattern[str]", text: str) -> float:
-    started = time.perf_counter()
-    compiled.search(text)
-    return time.perf_counter() - started
+    try:
+        proc = subprocess.run([sys.executable or "python3", "-I", "-S", "-c", _PROBE_SCRIPT],
+                              input=json.dumps([compiled.pattern, compiled.flags]), capture_output=True,
+                              text=True, timeout=REGEX_PROBE_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return True
+    return proc.returncode != 0 or proc.stdout.strip() != "ok"
 
 
 def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dict[str, Any]]:
@@ -420,7 +439,8 @@ def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dic
                 raise ConfigError(f"{loc}: invalid regex ({exc}).") from None
             if regex_backtracks(compiled):
                 raise ConfigError(f"{loc}: this regex can take exponential time on some replies (nested or "
-                                  "overlapping repeats such as (a+)+ or (a|a)*). Rewrite it without them.")
+                                  "overlapping repeats such as (a+)+ or (a|a)*), or could not be checked in "
+                                  f"{REGEX_PROBE_TIMEOUT_S:g} s. Rewrite it without them.")
             out.append({"type": kind, "pattern": pattern})
         elif kind == "json_keys":
             keys = check.get("keys")

@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -178,18 +179,29 @@ class ChecksTest(unittest.TestCase):
 
     def test_backtracking_regex_is_rejected(self):
         # Python's re has no timeout: a pattern like (a+)+$ could hang a run, the router or the MCP server.
+        limit = core.REGEX_PROBE_TIMEOUT_S + 2.0
         for pattern in (r"(a+)+$", r"(a|a)*$", r"(a*)*$", r"(\w+\s?)+$", r"^(x+x+)+y$", r"(\d+)+$", r"^(a|aa)+$",
-                        r"(a*){100}$", r"(a*){99999}$", r"((((a*){100}){100}){100}){100}$", r"((a|aa){100}){100}$"):
-            # the last four would hang a probe that ran them naively; the static check rejects the big counts unrun
+                        r"(a*){100}$", r"(a*){99999}$", r"((((a*){100}){100}){100}){100}$"):
             started = time.monotonic()
             with self.assertRaisesRegex(core.ConfigError, "exponential time"):
                 core.validate_checks([{"type": "regex", "pattern": pattern}], "t")
-            self.assertLess(time.monotonic() - started, 2.0, pattern)
+            self.assertLess(time.monotonic() - started, limit, pattern)
+        # How slow these are depends on the Python version; whichever it is, validation must end in time.
+        for pattern in (r"(?:(?=a)|(?=a)){100}b", r"(?:(?=a)|(?=a))*b", r"((a|aa){100}){100}$", r"(?=(a*){500})b"):
+            started = time.monotonic()
+            try:
+                core.validate_checks([{"type": "regex", "pattern": pattern}], "t")
+            except core.ConfigError:
+                pass
+            self.assertLess(time.monotonic() - started, limit, pattern)
         for pattern in (r"^INV-\d+$", r'"category":\s*"(billing|refund|bug|other)"', r"\d{4}-\d{2}-\d{2}",
                         r"(yes|no)+", r"^[A-Z][a-z]+( [A-Z][a-z]+)*$", r"^\s*\{.*\}\s*$", r"^(\d+,)*\d+$",
                         r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", r"^([a-z0-9-]+\.)+[a-z]{2,}$", r"(\d{1,3}\.){3}\d{1,3}",
-                        r"(a{2}){101}", r"((ab){10}){50}", r"(a|b){200}"):  # fixed-width repeats match one way only
+                        r"(a{2}){101}", r"((ab){10}){50}", r"(a|b){200}"):
             self.assertEqual(core.validate_checks([{"type": "regex", "pattern": pattern}], "t")[0]["pattern"], pattern)
+        # Simple patterns (no repeat around a repeat, alternation, lookaround or backreference) never start a probe.
+        with unittest.mock.patch.object(core.subprocess, "run", side_effect=AssertionError("probed")):
+            core.validate_checks([{"type": "regex", "pattern": r'^\s*\{"category": "\w+"\}\s*$'}], "t")
 
 
 class ValidationTest(unittest.TestCase):
