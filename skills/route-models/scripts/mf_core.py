@@ -739,11 +739,7 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
         notes.append("Version 1 results: no example fingerprints or tags, so per-example comparison with other "
                       "runs is not possible and tag rules come out unknown.")
     if not results.get("records"):
-        if any(results_evidence(results, row["id"]) for row in rows):
-            notes.append("No per-call records in this file: example-level evidence and example or tag rules use "
-                         "each model's stored evidence; models without stored evidence have them unknown.")
-        else:
-            notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
+        notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
     candidates = []
     for row in rows:
         ev = results_evidence(results, row["id"])

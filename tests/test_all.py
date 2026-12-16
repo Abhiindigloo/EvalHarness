@@ -550,10 +550,6 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(report["status"], "unknown")
         self.assertFalse(core.row_is_eligible(ranked))
 
-    def test_evidence_report_note_uses_stored_evidence(self):
-        notes = core.evidence_report(self.v2_without_verdicts())["notes"]
-        self.assertTrue(any("use each model's stored evidence" in n for n in notes), notes)
-        self.assertFalse(any(n.endswith("example or tag rules are unknown.") for n in notes), notes)
 
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
