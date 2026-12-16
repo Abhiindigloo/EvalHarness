@@ -236,10 +236,28 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
     return lines
 
 
+_JSON_STRING_ENTRY_RE = re.compile(r'\s*(".*")\s*,?\s*')
+
+
+def _raw_notebook_line(line: str) -> str:
+    """One line of an unparsed .ipynb as code text. A line holding a single JSON string (how a notebook
+    stores each source line) is decoded, so an import starts the line as it does in the code; any other
+    line is kept, with JSON's escaped quotes undone."""
+    entry = _JSON_STRING_ENTRY_RE.fullmatch(line)
+    if entry:
+        try:
+            decoded = json.loads(entry.group(1))
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, str):
+            return decoded.rstrip("\r\n")
+    return line.replace('\\"', '"')
+
+
 def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
     """Fallback for a .ipynb that cannot be parsed (merge conflict, cut-off save, old format): scan its
-    lines as they are, with JSON's escaped quotes undone, rather than leave the file out."""
-    return [(n, line.replace('\\"', '"')) for n, line in enumerate(text.splitlines(), 1)]
+    lines where they sit rather than leave the file out."""
+    return [(n, _raw_notebook_line(line)) for n, line in enumerate(text.splitlines(), 1)]
 
 
 def audit_models(root: Path) -> Dict[str, Any]:
