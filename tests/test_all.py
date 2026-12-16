@@ -600,6 +600,18 @@ class EligibilityTest(unittest.TestCase):
         self.assertFalse(core.row_is_eligible(ranked))
 
 
+    def test_unverified_lifecycle_from_results_is_unknown(self):
+        # Rows read from any results.json are not validated: a lifecycle without source and checked never passes.
+        for lc in ({"retires_on": None}, {"retires_on": None, "source": "https://x/d"},
+                   {"retires_on": "2099-01-01"}, {"retires_on": None, "source": " ", "checked": "2026-12-15"}):
+            row = self.row(); row["lifecycle"] = lc
+            v = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+            self.assertEqual(v["status"], "unknown", lc)
+        row = self.row(); row["lifecycle"] = {"retires_on": None, "source": "https://x/d", "checked": "2026-12-15"}
+        ok = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+        self.assertEqual(ok["status"], "eligible")
+        self.assertIn("checked 2026-12-15", ok["reasons"][0]["detail"])
+
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
         for bad in (None, "", "   ", 5, ["u"]):

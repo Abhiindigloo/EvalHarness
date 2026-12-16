@@ -64,8 +64,8 @@ If the host cannot execute code or reach the network, give the user the finished
 
 ## Guarantees and limits
 
-- Model Finder never looks up retirement dates, never bundles them, and runs no alert service. `lifecycle` holds only dates confirmed by an official notice, with `source` and `checked`; anything else stays a planning note and the model stays `unknown`.
-- A missing date is `unknown`, never a pass. The retirement rule uses whole days from the run's date, or from the `as_of` you set for the switch.
+- Model Finder never looks up retirement dates, never bundles them, and runs no alert service. `lifecycle` holds only what an official page shows, always with `source` and `checked`: a retirement date, or `"retires_on": null` when the page was checked and announces none (this passes the rule). Anything else stays a planning note.
+- An unverified lifecycle (`lifecycle: null`, or one without `source` and `checked`) is `unknown`, never a pass. The retirement rule uses whole days from the run's date, or from the `as_of` you set for the switch.
 - The audit is a starting point: it recognises quoted model ID literals, pages its results, caps locations per ID and skips secret-like files, so confirm the full list with the user and a direct search.
 - The MCP tools named here never call providers, read keys or write files. Only `eval_models.py` calls providers, and only when the user runs it, with keys read from environment variables.
 - The skill only advises: no code edits, no default-model changes, no deployment.
