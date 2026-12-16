@@ -332,6 +332,35 @@ class EndToEndTest(unittest.TestCase):
             self.assertTrue(hard["escalated"])
             self.assertIn("not valid JSON", hard["attempts"][0]["reason"])
 
+    def test_retirement_rule_end_to_end(self):
+        with MockServer() as srv:
+            cfg = json.loads(self._config(srv.url).read_text())
+            cfg["candidates"] = cfg["candidates"][:2]
+            lc = lambda day: {"retires_on": day, "source": "https://example.com/deprecations", "checked": "2026-12-01"}
+            cfg["candidates"][0]["lifecycle"] = lc("2099-01-01")   # strong: far away
+            cfg["candidates"][1]["lifecycle"] = lc("2000-01-01")   # cheap: already retired
+            cfg["eligibility"] = {"min_pass_rate": 0.5, "min_days_before_retirement": 90}
+            path = self.tmp / "retire.json"
+            path.write_text(json.dumps(cfg))
+            out = self.tmp / "retire"
+            self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
+            results = json.loads((out / "results.json").read_text())
+            rows = {r["id"]: r for r in results["summary"]}
+            self.assertEqual(rows["strong"]["lifecycle"]["retires_on"], "2099-01-01")
+            self.assertEqual({k: r["eligibility"]["status"] for k, r in rows.items()},
+                             {"strong": "eligible", "cheap": "ineligible"})
+            self.assertEqual(results["recommendation"]["cheapest_passing"], "strong")
+            # The run's date is stored with the rule, so a later re-rank gives the same verdict.
+            stamped = results["eligibility_rules"]["as_of"]
+            self.assertEqual(stamped, results["started_utc"][:10])
+            self.assertEqual(core.resolve_rules(results)["as_of"], stamped)
+            self.assertIn(f"at least 90 days before retirement (as of {stamped})", (out / "summary.md").read_text())
+            # An explicit as_of is kept as given.
+            self.assertEqual(evalmod.stamp_retirement_date({"min_days_before_retirement": 1, "as_of": "2026-01-02"},
+                                                           "2026-12-16T00:00:00Z")["as_of"], "2026-01-02")
+            self.assertEqual(evalmod.stamp_retirement_date({"min_pass_rate": 0.5}, "2026-12-16T00:00:00Z"),
+                             {"min_pass_rate": 0.5})
+
     def test_retry_redirect_and_dry_run(self):
         with MockServer() as srv:
             settings = core.Settings(max_output_tokens=50, timeout_s=5)
@@ -491,6 +520,69 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(self.verdict({"min_tag_pass_rate": {"absent": 0.5}})["status"], "unknown")
         no_ev = core.evaluate_eligibility(self.row(), {"min_example_pass_rate": 0.5}, None, self.EXAMPLES)
         self.assertEqual(no_ev["status"], "unknown")
+
+    def retirement(self, retires_on, days=90, as_of="2026-12-15", lifecycle=True):
+        row = self.row()
+        if lifecycle:
+            row["lifecycle"] = {"retires_on": retires_on, "source": "https://example.com/deprecations", "checked": "2026-12-15"}
+        return self.verdict({"min_days_before_retirement": days, "as_of": as_of}, row=row)
+
+    def test_retirement_rule(self):
+        far = self.retirement("2027-06-30")
+        self.assertEqual(far["status"], "eligible")
+        self.assertIn("retires 2027-06-30 (197 days from 2026-12-15)", far["reasons"][0]["detail"])
+        soon = self.retirement("2027-02-19")
+        self.assertEqual(soon["status"], "ineligible")
+        self.assertEqual(self.retirement("2027-03-15")["status"], "eligible")  # exactly 90 days
+        gone = self.retirement("2026-12-01")
+        self.assertEqual(gone["status"], "ineligible")
+        self.assertIn("retired 14 days ago", gone["reasons"][0]["detail"])
+
+    def test_retirement_missing_date_is_unknown_and_failure_wins(self):
+        self.assertEqual(self.retirement(None, lifecycle=False)["status"], "unknown")
+        row = self.row(pass_rate=0.5, passed=3)
+        v = self.verdict({"min_pass_rate": 0.9, "min_days_before_retirement": 30}, row=row)
+        self.assertEqual(v["status"], "ineligible")
+        self.assertEqual({r["outcome"] for r in v["reasons"]}, {"fail", "unknown"})
+
+    def test_retirement_stored_rules_are_reapplied_to_saved_results(self):
+        row = self.row()
+        row["lifecycle"] = {"retires_on": "2027-02-19", "source": "https://example.com/d", "checked": "2026-12-15"}
+        row["eligibility"] = {"status": "eligible", "reasons": []}  # saved when the model had more time left
+        later = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_days_before_retirement": 30, "as_of": "2027-02-01"}}
+        self.assertTrue(core.row_is_eligible(row))
+        fresh = core.with_eligibility(later, None)
+        self.assertEqual(fresh["summary"][0]["eligibility"]["status"], "ineligible")
+        self.assertEqual(later["summary"][0]["eligibility"]["status"], "eligible")  # input not mutated
+        # Without a retirement rule, saved verdicts are returned as they are.
+        plain = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_pass_rate": 0.5}}
+        self.assertIs(core.with_eligibility(plain, None), plain)
+
+    def test_lifecycle_source_must_be_a_nonempty_string(self):
+        base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
+        for bad in (None, "", "   ", 5, ["u"]):
+            lc = {"retires_on": "2027-02-19", "source": bad, "checked": "2026-12-15"}
+            with self.assertRaises(core.ConfigError, msg=repr(bad)):
+                core.validate_candidate({**base, "lifecycle": lc}, 0)
+        lc = {"retires_on": "2027-02-19", "source": "  https://example.com/d ", "checked": "2026-12-15"}
+        self.assertEqual(core.validate_candidate({**base, "lifecycle": lc}, 0).lifecycle["source"], "https://example.com/d")
+
+    def test_retirement_validation(self):
+        self.assertEqual(core.validate_eligibility({"min_days_before_retirement": 90, "as_of": "2026-12-15"}),
+                         {"min_days_before_retirement": 90, "as_of": "2026-12-15"})
+        for bad in ({"min_days_before_retirement": -1}, {"min_days_before_retirement": 1.5},
+                    {"min_days_before_retirement": True}, {"min_days_before_retirement": 30, "as_of": "15/12/2026"},
+                    {"min_days_before_retirement": 30, "as_of": "2026-02-30"}, {"as_of": "2026-12-15"}):
+            with self.assertRaises(core.ConfigError, msg=repr(bad)):
+                core.validate_eligibility(bad)
+        good = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1",
+                "lifecycle": {"retires_on": "2027-02-19", "source": "https://example.com/d", "checked": "2026-12-15"}}
+        self.assertEqual(core.validate_candidate(good, 0).lifecycle["retires_on"], "2027-02-19")
+        for bad_lc in ({"retires_on": "2027-02-19", "checked": "2026-12-15"}, {"retires_on": "soon", "source": "u", "checked": "2026-12-15"},
+                       {"retires_on": "2027-02-19", "source": "u", "checked": "2026-12-15", "extra": 1}, "2027-02-19"):
+            with self.assertRaises(core.ConfigError, msg=repr(bad_lc)):
+                core.validate_candidate({**good, "lifecycle": bad_lc}, 0)
+        self.assertIsNone(core.validate_candidate({k: v for k, v in good.items() if k != "lifecycle"}, 0).lifecycle)
 
     def test_incomplete_attempts_bound_the_rates(self):
         # 'c' has 1 of 2 repeats done and passed: it may still fail, so 2/3 sure, up to 3/3.
@@ -694,6 +786,17 @@ class PackagingTest(unittest.TestCase):
             desc = re.search(r"(?m)^description: (.+)$", front.group(1))
             self.assertTrue(desc and 50 < len(desc.group(1)) <= 1024, f"{skill.name} description length")
             self.assertLess(len(text.splitlines()), 500)
+
+    def test_every_skill_is_listed(self):
+        # A skill missing from these files is invisible to Codex, Gemini CLI or README readers.
+        names = sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+        for doc in ("AGENTS.md", "GEMINI.md", "README.md", "PRIVACY.md", "DATA-PROTECTION.md"):
+            text = (ROOT / doc).read_text()
+            for name in names:
+                self.assertIn(name, text, f"{name} missing from {doc}")
+        for doc in ("AGENTS.md", "GEMINI.md"):
+            for name in names:
+                self.assertIn(f"skills/{name}/SKILL.md", (ROOT / doc).read_text(), f"{name} link missing from {doc}")
 
     def test_manifests_consistent(self):
         versions = set()

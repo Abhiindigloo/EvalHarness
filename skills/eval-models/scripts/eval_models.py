@@ -137,6 +137,14 @@ def _percentile(values: List[float], pct: float) -> Optional[float]:
     return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
 
 
+def stamp_retirement_date(rules: Dict[str, Any], started: str) -> Dict[str, Any]:
+    """A retirement rule without `as_of` is judged on the run's own date and stored with it, so re-ranking a
+    saved results.json later gives the same verdict instead of drifting as days pass."""
+    if core.RETIREMENT_RULE in rules and "as_of" not in rules:
+        return {**rules, "as_of": started[:10]}
+    return rules
+
+
 def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for cand in cfg["candidates"]:
@@ -166,6 +174,7 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "cost_per_pass_usd": (total_cost / passed) if (total_cost is not None and passed) else None,
             "cost_per_pass_basis": "passing attempts",
             "cost_known": cost_known,
+            "lifecycle": cand.lifecycle,
             "evidence": evidence,
         })
         rows[-1]["eligibility"] = core.evaluate_eligibility(rows[-1], cfg["eligibility"], evidence, cfg["examples"])
@@ -219,6 +228,9 @@ def describe_rules(rules: Dict[str, Any]) -> str:
         parts.append(f"p95 latency ≤ {rules['max_p95_ms']:,.0f} ms")
     if "max_median_ms" in rules:
         parts.append(f"median latency ≤ {rules['max_median_ms']:,.0f} ms")
+    if core.RETIREMENT_RULE in rules:
+        when = f" (as of {rules['as_of']})" if rules.get("as_of") else ""
+        parts.append(f"at least {rules[core.RETIREMENT_RULE]} days before retirement{when}")
     if rules.get("require"):
         parts.append("requires " + ", ".join(rules["require"]))
     return "; ".join(parts)
@@ -427,6 +439,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 status = "pass" if record["passed"] else ("error" if record["error"] else "fail")
                 print(f"  {cand.id:<20} {ex['id']:<20} run {rep}: {status}")
 
+    cfg["eligibility"] = stamp_retirement_date(cfg["eligibility"], started)
     rows = summarize(records, cfg)
     rec = recommend(rows)
     protection = {

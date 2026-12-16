@@ -633,12 +633,16 @@ _CANDIDATE = {"type": "object", "required": ["id", "provider", "model"], "proper
     "api_key_env": {"type": "string", "description": "Name of the environment variable holding the key, never the key."},
     "base_url": {"type": "string", "description": "HTTPS endpoint (http only for localhost). Required for openai_compatible."},
     "price_per_million": {"type": ["object", "null"], "description": "{input, output, cached_input?, source, checked} "
-                          "in USD per million tokens from the official pricing page, or null if not verified."}}}
+                          "in USD per million tokens from the official pricing page, or null if not verified."},
+    "lifecycle": {"type": ["object", "null"], "description": "{retires_on: YYYY-MM-DD, source, checked: YYYY-MM-DD} "
+                  "from the provider's official deprecations page for this exact route, or null if not verified. "
+                  "Used by the min_days_before_retirement eligibility rule."}}}
 _RESULTS = {"type": "object", "description": "The full results.json object written by eval_models.py."}
 _ELIGIBILITY = {"type": "object", "description": (
     "Optional eligibility rules to apply instead of those stored in the results (default: the run's rules, "
     "or its pass_threshold). Keys: min_pass_rate and min_example_pass_rate (0-1), min_tag_pass_rate "
-    "({tag: 0-1}), max_p95_ms and max_median_ms, require (any of cost, usage, latency, complete). "
+    "({tag: 0-1}), max_p95_ms and max_median_ms, min_days_before_retirement (whole days; with optional "
+    "as_of YYYY-MM-DD, default today), require (any of cost, usage, latency, complete). "
     "A known rule failure makes a model ineligible; missing evidence makes it unknown, never eligible. "
     "Example: {\"min_pass_rate\": 0.9, \"min_tag_pass_rate\": {\"extraction\": 0.9}, \"max_p95_ms\": 2000}")}
 _PATH = {"type": "string", "description": "Directory inside the workspace, relative to the project root (e.g. \"services/api\"). "

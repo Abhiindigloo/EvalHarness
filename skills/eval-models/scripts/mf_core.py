@@ -15,6 +15,7 @@ copies drift apart (see tests/test_all.py).
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import ipaddress
 import json
@@ -80,6 +81,7 @@ class Candidate:
     api_key_env: Optional[str]
     base_url: str
     price: Optional[Price]
+    lifecycle: Optional[Dict[str, str]] = None
 
     def public_dict(self) -> Dict[str, Any]:
         """Serializable view. Contains env var *names* only, never values."""
@@ -98,6 +100,7 @@ class Candidate:
                 "source": self.price.source,
                 "checked": self.price.checked,
             },
+            "lifecycle": self.lifecycle,
         }
 
 
@@ -191,6 +194,35 @@ def validate_price(raw: Any, where: str) -> Optional[Price]:
     return price
 
 
+def parse_iso_date(value: Any, where: str) -> datetime.date:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ConfigError(f"{where} must be a date written YYYY-MM-DD.")
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError:
+        raise ConfigError(f"{where}: {value!r} is not a real calendar date.") from None
+
+
+def validate_lifecycle(raw: Any, where: str) -> Optional[Dict[str, str]]:
+    """Retirement date of the model on this route, from the provider's official deprecations page:
+    {"retires_on": "YYYY-MM-DD", "source": <official URL>, "checked": "YYYY-MM-DD"}. null = not verified."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: lifecycle must be an object or null.")
+    unknown = sorted(set(raw) - {"retires_on", "source", "checked"})
+    if unknown:
+        raise ConfigError(f"{where}: unknown lifecycle field(s) {unknown}.")
+    retires = parse_iso_date(raw.get("retires_on"), f"{where}: lifecycle.retires_on")
+    checked = parse_iso_date(raw.get("checked"), f"{where}: lifecycle.checked")
+    source = raw.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise ConfigError(f"{where}: lifecycle needs 'source' (official deprecations URL) as a non-empty string. "
+                          "Use lifecycle: null if not verified.")
+    source = source.strip()[:500]
+    return {"retires_on": retires.isoformat(), "source": source, "checked": checked.isoformat()}
+
+
 def validate_candidate(raw: Any, index: int) -> Candidate:
     where = f"candidates[{index}]"
     if not isinstance(raw, dict):
@@ -221,7 +253,8 @@ def validate_candidate(raw: Any, index: int) -> Candidate:
             raise ConfigError(f"{where}: 'base_url' is required for openai_compatible.")
         base = DEFAULT_BASE_URLS[provider]
     base = validate_base_url(base)
-    return Candidate(cid, provider, model, env, base, validate_price(raw.get("price_per_million"), where))
+    return Candidate(cid, provider, model, env, base, validate_price(raw.get("price_per_million"), where),
+                     validate_lifecycle(raw.get("lifecycle"), where))
 
 
 def validate_settings(raw: Any) -> Settings:
@@ -420,6 +453,7 @@ def results_evidence(results: Dict[str, Any], candidate_id: str) -> Optional[Dic
 # --------------------------------------------------------------------------
 ELIGIBILITY_RATE_RULES = ("min_pass_rate", "min_example_pass_rate")
 ELIGIBILITY_LATENCY_RULES = ("max_p95_ms", "max_median_ms")
+RETIREMENT_RULE = "min_days_before_retirement"
 REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
@@ -429,7 +463,7 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
     "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError(f"{where} must be a non-empty object of rules.")
-    allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require"}
+    allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of"}
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise ConfigError(f"{where}: unknown rule(s) {unknown}. Allowed: {', '.join(sorted(allowed))}.")
@@ -450,6 +484,15 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
                 raise ConfigError(f"{where}.min_tag_pass_rate: {tag!r} is not a valid tag.")
             out[tag] = number_in_range(rate, f"{where}.min_tag_pass_rate.{tag}", 0.0, 1.0)
         rules["min_tag_pass_rate"] = dict(sorted(out.items()))
+    if RETIREMENT_RULE in raw:
+        days = raw[RETIREMENT_RULE]
+        if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 3650:
+            raise ConfigError(f"{where}.{RETIREMENT_RULE} must be a whole number of days, 0-3650.")
+        rules[RETIREMENT_RULE] = days
+    if "as_of" in raw:
+        if RETIREMENT_RULE not in raw:
+            raise ConfigError(f"{where}.as_of only applies together with {RETIREMENT_RULE}.")
+        rules["as_of"] = parse_iso_date(raw["as_of"], f"{where}.as_of").isoformat()
     if "require" in raw:
         req = raw["require"]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
@@ -503,6 +546,24 @@ def _example_rate_bounds(ids: List[str], evidence: Dict[str, Any]) -> Tuple[Opti
     return sure / len(ids), maybe / len(ids)
 
 
+def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -> Dict[str, str]:
+    """Days from `as_of` (default today, UTC) to the verified retirement date. Closer than the minimum, or
+    already past = fail; no verified date = unknown, never a pass."""
+    rule = RETIREMENT_RULE
+    try:
+        retires = datetime.date.fromisoformat(lifecycle["retires_on"])
+    except (TypeError, KeyError, ValueError):
+        return {"rule": rule, "outcome": "unknown",
+                "detail": "no verified retirement date (add lifecycle from the provider's deprecations page)"}
+    today = datetime.date.fromisoformat(as_of) if as_of else datetime.datetime.now(datetime.timezone.utc).date()
+    days = (retires - today).days
+    need = f"needs at least {minimum_days} days"
+    if days < 0:
+        return {"rule": rule, "outcome": "fail", "detail": f"retired {-days} days ago ({retires}), {need}"}
+    outcome = "pass" if days >= minimum_days else "fail"
+    return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({days} days from {today}), {need}"}
+
+
 def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: Optional[Dict[str, Any]],
                          examples: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Apply validated rules to one candidate's summary row and evidence.
@@ -547,6 +608,8 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
             ok = value <= rules[key]
             reasons.append({"rule": key, "outcome": "pass" if ok else "fail",
                             "detail": f"{field.split('_')[0]} latency {value:,.0f} ms, limit {rules[key]:,.0f} ms"})
+    if RETIREMENT_RULE in rules:
+        reasons.append(_retirement_check(row.get("lifecycle"), rules[RETIREMENT_RULE], rules.get("as_of")))
     for kind in rules.get("require") or []:
         rule = f"require.{kind}"
         if kind == "cost":
@@ -720,9 +783,14 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
 
 def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
-    With rules None, the results are returned unchanged (rows keep their stored verdicts)."""
+    With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
+    rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
+    so a verdict saved at eval time can go stale. A stored `as_of` is kept, so those verdicts stay fixed."""
     if rules is None:
-        return results
+        stored = results.get("eligibility_rules")
+        if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
+            return results
+        rules = stored
     rules = validate_eligibility(rules)
     verdicts = apply_eligibility(results, rules)
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
