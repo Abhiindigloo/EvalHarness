@@ -540,6 +540,18 @@ class EligibilityTest(unittest.TestCase):
 
     def test_retirement_missing_date_is_unknown_and_failure_wins(self):
         self.assertEqual(self.retirement(None, lifecycle=False)["status"], "unknown")
+
+    def test_retirement_none_announced_passes_when_verified(self):
+        none = self.retirement(None)
+        self.assertEqual(none["status"], "eligible")
+        self.assertIn("no retirement announced (official page checked 2026-12-15)", none["reasons"][0]["detail"])
+        ok = {"retires_on": None, "source": "https://example.com/deprecations", "checked": "2026-12-15"}
+        self.assertEqual(core.validate_lifecycle(ok, "c"), ok)
+        for bad in ({"source": "https://example.com/deprecations", "checked": "2026-12-15"},  # key missing
+                    {"retires_on": None, "checked": "2026-12-15"},                           # no source
+                    {"retires_on": None, "source": "https://example.com/deprecations"}):     # no check date
+            with self.assertRaises(core.ConfigError, msg=bad):
+                core.validate_lifecycle(bad, "c")
         row = self.row(pass_rate=0.5, passed=3)
         v = self.verdict({"min_pass_rate": 0.9, "min_days_before_retirement": 30}, row=row)
         self.assertEqual(v["status"], "ineligible")
