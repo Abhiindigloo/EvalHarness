@@ -124,6 +124,16 @@ def build_scenes() -> List[Scene]:
                            (f"escalated  {str(rt['escalated']).lower()}", ""),
                            (f"latency    {rt['attempts'][0]['latency_ms']:.0f} ms", "")]
 
+    mig = md_table(OUT / "13-migrate-rank.md", "| Model")
+    g_lines: List[Line] = [("lifecycle from each provider's deprecations page; window: 90 days", "dim"), ("", ""),
+                           (pad(["MODEL", "PASS", "ELIGIBLE", "COST / PASS", "WHY"], [13, 6, 11, 12, 40]), "dim")]
+    for r in mig[1:]:
+        why = r[7].replace("min_days_before_retirement: ", "") if r[7] != "-" else "passes; no retirement announced"
+        why = re.sub(r"\(add lifecycle.*\)", "", why).replace(", needs at least 90 days", "").strip()
+        why = re.sub(r"retires (\S+) \((\d+) days from \S+\)", r"retires \1: \2 days left", why)
+        g_lines.append((pad([r[0], r[1], r[2], r[3], why], [13, 6, 11, 12, 44]), "sig" if r[2] == "eligible" else ""))
+    g_lines += [("", ""), ("Unverified lifecycle = unknown, never a silent pass.", "dim")]
+
     return [
         Scene("", "", "", "", [], 4.0, special="title"),
         Scene("01", "Audit", "Which AI models does this repo use?", "modelfinder_audit_models", a_lines, 7.0),
@@ -137,6 +147,8 @@ def build_scenes() -> List[Scene]:
         Scene("06", "Evidence", "How sure can we be?", "modelfinder_evidence_report", v_lines, 6.5),
         Scene("07", "Route", "Standard first, premium as fallback.", "make_routing.py · router.py", o_lines, 7.0,
               note="Nothing deployed. You decide."),
+        Scene("08", "Migrate", "Our model retires on 31 Jan. Which successor?", "migrate-model · rank with a retirement rule",
+              g_lines, 8.0, reveal=0.12, note="Same tickets. The retirement window decides.", extra={"best": "x"}),
         Scene("", "", "", "", [], 5.0, special="end"),
     ]
 
@@ -159,7 +171,7 @@ def frame_title(d: ImageDraw.ImageDraw, t: float, end: bool) -> None:
         draw_text(d, (120, 300), "It never changes your code or your model.", SERIF, ink)
         draw_text(d, (124, 410), "github.com/Abhiindigloo/EvalHarness", MONO_B, _mix(PAPER, SIGNAL, a))
         draw_text(d, (124, 450), "pip: model-finder-mcp  ·  Claude Code · Cursor · Codex · Copilot · Gemini CLI", MONO_S, gr)
-        draw_text(d, (124, 600), "Demo with local mock models and synthetic prices. Not a provider benchmark.", MONO_S, gr)
+        draw_text(d, (124, 600), "Demo with local mock models, synthetic prices and retirement dates. Not a provider benchmark.", MONO_S, gr)
 
 
 def _mix(a: str, b: str, k: float) -> str:

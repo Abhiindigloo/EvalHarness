@@ -44,12 +44,47 @@
 ## Demo
 
 <p align="center">
-  <a href="assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence and generating a cheapest-first route" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
+  <a href="assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence, generating a cheapest-first route and choosing a successor for a retiring model" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
 </p>
 
-<sub>One minute, one real session: audit → draft tests → set the bar → evaluate → rank → evidence → route. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="docs/WALKTHROUGH.md">walkthrough</a>.</sub>
+<sub>One real session: audit → draft tests → set the bar → evaluate → rank → evidence → route, then a retiring model and its replacements. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="docs/WALKTHROUGH.md">walkthrough</a>.</sub>
 
-**New to this?** [Getting started](docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](docs/WALKTHROUGH.md) follows one full session with the real output of every step.
+<details>
+<summary><b>Detailed example: what the demo does, step by step</b></summary>
+
+The sample repo's ticket triage service: which model should sort support tickets into `billing`, `refund`, `bug` or `other`?
+
+1. **Audit.** *"Which AI models does this repo use?"* `modelfinder_audit_models` finds 10 model IDs with file:line locations. These include `claude-sonnet-4-5` in `services/triage/classify.py`, and old IDs such as `claude-2.1` in `legacy/old_bot.py`.
+2. **Draft tests.** *"Draft eval examples from our test files."* Six tickets from `evals/tickets.jsonl` become examples. Five drafts are dropped before you see them, because they held an email address, a phone number, a PAN or an access key.
+3. **Set the bar.** Each reply must be JSON with the right `category`, and the rule is `{"min_pass_rate": 0.9, "max_p95_ms": 1000}`. `modelfinder_create_eval_config` checks the config before any paid call: 36 calls (3 models × 6 tickets × 2 repeats), one API key to set, every price verified, no personal data. ([config](docs/examples/ticket-triage/triage-eval.json))
+4. **Evaluate.** `eval_models.py` runs the 36 calls with your key:
+
+| Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Rate-limited | Median latency | p95 latency | Total cost | Cost / passing attempt |
+|---|---|---|---|---|---|---|---|---|---|
+| mini | `mini-model` | 10/12 (83%) | 5/6 (83%) | 0 | 0 | 51 ms | 53 ms | $0.000202 | $0.000020 |
+| standard ✅ | `std-model` | 12/12 (100%) | 6/6 (100%) | 0 | 0 | 122 ms | 124 ms | $0.000806 | $0.000067 |
+| premium ✅ | `big-model` | 12/12 (100%) | 6/6 (100%) | 0 | 0 | 351 ms | 354 ms | $0.006048 | $0.000504 |
+
+5. **Rank.** `mini` is cheapest per call but filed *"Exported PDF invoices are missing the GST number"* as `billing` both times (83% < 90%), so it is ineligible. **`standard` is the cheapest model that meets the bar.** `premium` costs about 7.5× more per passing answer for the same reliability.
+6. **Evidence.** 6 unique examples × 2 repeats, 12 completed attempts per model, and per-tag results (`mini`: `bug` 2/3). That's enough for a smoke test, not for production; add more real tickets first.
+7. **Route.** `standard` first and `premium` as the fallback, with guards that every reply is JSON with a known category. For *"My card was charged twice this month."* the router returns `{"category": "billing"}` from `standard`, with no escalation.
+
+**Example 2: the model in use is retiring.** The same tickets are run with a 90-day retirement window. Each candidate's `lifecycle` comes from the provider's deprecations page. ([config](docs/examples/ticket-triage/migrate-eval.json))
+
+| Model | Pass rate | Eligible | Cost per pass | Open rules |
+|---|---|---|---|---|
+| successor-a | 100% | eligible | $0.000084 | - |
+| successor-c | 100% | unknown | $0.000034 | min_days_before_retirement: no verified retirement date (add lifecycle from the provider's deprecations page) |
+| successor-b | 100% | ineligible | $0.000050 | min_days_before_retirement: retires 2027-02-15 (61 days from 2026-12-16), needs at least 90 days |
+| current | 100% | ineligible | $0.000134 | min_days_before_retirement: retires 2027-01-31 (46 days from 2026-12-16), needs at least 90 days |
+
+All four classified every ticket correctly; the retirement rule decides. `successor-c` is cheapest but unverified, so it is `unknown`, never a silent pass.
+
+Full output of every step: [walkthrough](docs/WALKTHROUGH.md) · configs and results: [docs/examples/ticket-triage](docs/examples/ticket-triage/) · re-run all of it offline: `python3 docs/scripts/record_walkthrough.py . /tmp/mf-demo`
+
+</details>
+
+**New to this?** [Getting started](docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](docs/WALKTHROUGH.md) follows two full examples with the real output of every step.
 
 ## How it works
 
