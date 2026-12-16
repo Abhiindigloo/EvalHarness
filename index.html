@@ -201,8 +201,8 @@ footer nav{display:flex;flex-wrap:wrap;gap:18px}
   <h2>From guesswork to evidence</h2>
   <p class="intro">Most teams pick a model once and keep paying for it. Model Finder measures what each candidate costs per passing answer on your own work, then hands you the cheapest one that clears your bar.</p>
   <ol class="steps">
-    <li><h3>Audit</h3><p>Finds every AI model and SDK your repository calls, and flags hard-coded model IDs that will age badly.</p></li>
-    <li><h3>Evaluate</h3><p>Drafts eval examples from your prompt files, then runs every candidate on them with your keys. You see pass rate, latency and cost per passing answer.</p></li>
+    <li><h3>Audit</h3><p>Scans your repository for model IDs and SDKs. Supply retirement dates from provider notices to check which models meet your migration window.</p></li>
+    <li><h3>Evaluate</h3><p>Drafts eval examples from your prompt files, then runs every candidate on them with your keys. The evidence report shows coverage gaps and separates rate limits from quality failures.</p></li>
     <li><h3>Route</h3><p>Turns the results into a cheapest-first chain that falls back to a stronger model when a reply fails your checks, with a ready LiteLLM config.</p></li>
   </ol>
   <div class="route">
@@ -217,26 +217,26 @@ footer nav{display:flex;flex-wrap:wrap;gap:18px}
 
 <section id="install">
   <h2>Install in your tool</h2>
-  <p class="intro">Needs Python 3.9 or later. No packages to install, no account, nothing to sign up for.</p>
+  <p class="intro">Model Finder 1.4.0 includes five skills and 11 read-only MCP tools. The full plugin requires Python 3.9 or later. For tools alone, install uv and use the local MCP command.</p>
   <div class="tabs" role="tablist" aria-label="Choose your tool">
     <button role="tab" aria-selected="true" aria-controls="p-claude" id="t-claude">Claude Code</button>
     <button role="tab" aria-selected="false" aria-controls="p-cursor" id="t-cursor" tabindex="-1">Cursor</button>
     <button role="tab" aria-selected="false" aria-controls="p-codex" id="t-codex" tabindex="-1">Codex CLI</button>
     <button role="tab" aria-selected="false" aria-controls="p-copilot" id="t-copilot" tabindex="-1">Copilot CLI</button>
     <button role="tab" aria-selected="false" aria-controls="p-gemini" id="t-gemini" tabindex="-1">Gemini CLI</button>
-    <button role="tab" aria-selected="false" aria-controls="p-mcp" id="t-mcp" tabindex="-1">Any MCP client</button>
+    <button role="tab" aria-selected="false" aria-controls="p-mcp" id="t-mcp" tabindex="-1">Local MCP</button>
   </div>
   <div class="panel" role="tabpanel" id="p-claude" aria-labelledby="t-claude">
 <pre><code>/plugin marketplace add Abhiindigloo/EvalHarness
 /plugin install model-finder@model-finder</code></pre>
-    <p>Adds four skills and the local MCP server. Also works in Cowork.</p>
+    <p>Includes the migrate-model skill for planning a switch when a model retires. Also works in Cowork.</p>
   </div>
   <div class="panel" role="tabpanel" id="p-cursor" aria-labelledby="t-cursor" hidden>
 <pre><code><span class="c"># Full plugin with skills: install from the Cursor directory</span>
 https://cursor.directory/plugins/model-finder
 
 <span class="c"># MCP server only, from PyPI (needs uv)</span>
-uvx model-finder-mcp==1.3.5</code></pre>
+uvx model-finder-mcp==1.4.0</code></pre>
     <p>The directory installs skills and tools together. For tools only, add the uvx command to your Cursor MCP settings.</p>
   </div>
   <div class="panel" role="tabpanel" id="p-codex" aria-labelledby="t-codex" hidden>
@@ -256,11 +256,11 @@ copilot plugin install model-finder@model-finder</code></pre>
   "mcpServers": {
     "model-finder": {
       "command": "uvx",
-      "args": ["model-finder-mcp==1.3.5"]
+      "args": ["model-finder-mcp==1.4.0"]
     }
   }
 }</code></pre>
-    <p>Works in VS Code, JetBrains, Windsurf, Claude Desktop and other MCP clients. Published on PyPI and in the official MCP Registry as co.indigloo/model-finder.</p>
+    <p>Choose local stdio in your MCP client. If it accepts JSON, use the configuration above. Model Finder runs on your machine and has no hosted MCP URL.</p>
   </div>
 </section>
 
@@ -279,7 +279,7 @@ copilot plugin install model-finder@model-finder</code></pre>
   <h2>Find it on</h2>
   <div class="where">
     <a href="https://github.com/Abhiindigloo/EvalHarness"><strong>GitHub</strong><span>Source, docs and releases. MIT licence.</span></a>
-    <a href="https://cursor.directory/plugins/model-finder"><strong>Cursor directory</strong><span>Plugin with four skills and the MCP server.</span></a>
+    <a href="https://cursor.directory/plugins/model-finder"><strong>Cursor directory</strong><span>Full plugin with skills and local MCP tools. Check the listed version before installing.</span></a>
     <a href="https://pypi.org/project/model-finder-mcp/"><strong>PyPI</strong><span>model-finder-mcp, no dependencies.</span></a>
     <a href="https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo"><strong>MCP Registry</strong><span>co.indigloo/model-finder, verified by domain.</span></a>
   </div>
