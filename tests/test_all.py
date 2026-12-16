@@ -670,6 +670,10 @@ class EligibilityTest(unittest.TestCase):
         tag_reason = {r["rule"]: r for r in verdict["reasons"]}["min_tag_pass_rate.untagged"]
         self.assertEqual(tag_reason["outcome"], "unknown")
         self.assertIn("version 1", tag_reason["detail"])
+        # The evidence report agrees: no "untagged" group or count for a file that records no tags.
+        report = core.evidence_report(v1)
+        self.assertIsNone(report["untagged_examples"])
+        self.assertNotIn("untagged", report["candidates"][0].get("by_tag") or {})
 
     def test_unverified_lifecycle_from_results_is_unknown(self):
         # Rows read from any results.json are not validated: a lifecycle without source and checked never passes.

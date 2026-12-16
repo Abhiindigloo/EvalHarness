@@ -430,6 +430,8 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
 
     groups: Dict[str, List[str]] = {}
     for ex in examples:
+        if not ex.get("tags_known", True):  # version 1: no tags recorded, so no tag groups (not "untagged")
+            continue
         for tag in ex.get("tags") or [UNTAGGED]:
             groups.setdefault(tag, []).append(ex["id"])
     return {
@@ -886,7 +888,8 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
         "unique_examples": len(examples) if examples else None,
         "configured_repeats": results.get("repeats"),
         "tags": tags,
-        "untagged_examples": sum(1 for ex in examples if not ex["tags"]) if examples else None,
+        "untagged_examples": (sum(1 for ex in examples if not ex["tags"])
+                              if examples and all(ex.get("tags_known", True) for ex in examples) else None),
         "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "unknown",
         "eligibility_rules": rules_used if rules_used is not None else {},
         "notes": notes + ([] if rules_used is not None else
