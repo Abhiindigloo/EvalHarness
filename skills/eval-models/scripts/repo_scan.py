@@ -25,13 +25,14 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mf_core as core  # noqa: E402
 
 MAX_FILE_BYTES = 1_000_000
 MAX_FILES = 5_000
+MAX_VISITED = 200_000
 MAX_LOCATIONS = 20
 MAX_DRAFT_CHARS = 20_000
 MAX_EXAMPLES_CAP = 200
@@ -56,14 +57,30 @@ MANIFESTS = {"package.json", "requirements.txt", "requirements-dev.txt", "pyproj
 # --------------------------------------------------------------------------
 # Walking
 # --------------------------------------------------------------------------
-def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
-    """Yield (path, relative posix path) for readable text files under root."""
+def walk(root: Path, stats: Dict[str, int],
+         wanted: Optional[Callable[[Path, str], bool]] = None) -> Iterator[Tuple[Path, str]]:
+    """Yield (path, relative posix path) for readable text files under root.
+
+    `wanted(path, rel)` selects the files the caller will read. Only those count towards MAX_FILES, so
+    folders full of images, docs or data cannot use up the limit before the source folders are reached.
+    MAX_VISITED bounds the walk itself on very large trees."""
     count = 0
+    visited = 1  # the root itself
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # Each directory or link counts once, when its parent lists it, so a tree of empty folders is
+        # bounded and skipped folders (never entered) still count.
+        visited += len(dirnames)
+        if visited > MAX_VISITED:
+            stats["truncated"] = 1
+            return
         dirnames[:] = sorted(d for d in dirnames
                              if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             full = Path(dirpath) / name
+            visited += 1
+            if visited > MAX_VISITED:
+                stats["truncated"] = 1
+                return
             if full.is_symlink():
                 continue
             if SECRET_NAME_RE.search(name):
@@ -76,11 +93,14 @@ def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
             if size > MAX_FILE_BYTES:
                 stats["skipped_too_large"] = stats.get("skipped_too_large", 0) + 1
                 continue
+            rel = full.relative_to(root).as_posix()
+            if wanted is not None and not wanted(full, rel):
+                continue
             count += 1
             if count > MAX_FILES:
                 stats["truncated"] = 1
                 return
-            yield full, full.relative_to(root).as_posix()
+            yield full, rel
 
 
 def read_text(path: Path, stats: Dict[str, int]) -> Optional[str]:
@@ -155,6 +175,59 @@ def _add(store: Dict[str, Dict[str, Any]], key: str, location: str, kind: Option
     return entry
 
 
+_NOTEBOOK_SEARCH_MISSES = 50
+
+
+def _locate(needles: List[str], physical: List[str], start: int) -> Optional[int]:
+    """Index of the first physical line at or after `start` that contains any of `needles`."""
+    for i in range(start, len(physical)):
+        if any(n in physical[i] for n in needles):
+            return i
+    return None
+
+
+def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
+    """(file line number, source line) for each line of a notebook's code cells, in order, or None if
+    the file is not a notebook this can read. Outputs and markdown cells are left out: a model name
+    printed by a cell is not a use of it. `source` may be one string or a list of strings.
+
+    The line number is where the source line sits in the .ipynb file, so `nb.ipynb:N` opens on it. A
+    line that cannot be found keeps the number of the last one that was."""
+    try:
+        cells = json.loads(text).get("cells")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    if not isinstance(cells, list):
+        return None
+    physical = text.splitlines()
+    cursor = misses = 0
+    lines: List[Tuple[int, str]] = []
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source")
+        if isinstance(source, list):
+            source = "".join(part for part in source if isinstance(part, str))
+        if not isinstance(source, str):
+            continue
+        for line in source.splitlines():
+            if line.strip() and misses < _NOTEBOOK_SEARCH_MISSES:
+                needles = [json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1]]
+                found = _locate(needles, physical, cursor)
+                if found is None:
+                    misses += 1
+                else:
+                    cursor = found
+            lines.append((cursor + 1, line))
+    return lines
+
+
+def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
+    """Fallback for a .ipynb that cannot be parsed (merge conflict, cut-off save, old format): scan its
+    lines as they are, with JSON's escaped quotes undone, rather than leave the file out."""
+    return [(n, line.replace('\\"', '"')) for n, line in enumerate(text.splitlines(), 1)]
+
+
 def audit_models(root: Path) -> Dict[str, Any]:
     """Inventory model IDs (string literals) and AI SDKs in a repository."""
     root = Path(root).resolve()
@@ -162,16 +235,17 @@ def audit_models(root: Path) -> Dict[str, Any]:
     models: Dict[str, Dict[str, Any]] = {}
     sdks: Dict[str, Dict[str, Any]] = {}
     scanned = 0
-    for path, rel in walk(root, stats):
+    for path, rel in walk(root, stats, lambda p, _rel: p.suffix.lower() in CODE_EXTS or p.name in MANIFESTS):
         is_manifest = path.name in MANIFESTS
-        if path.suffix.lower() not in CODE_EXTS and not is_manifest:
-            continue
         text = read_text(path, stats)
         if text is None:
             continue
         scanned += 1
-        lines = text.splitlines()
-        for lineno, line in enumerate(lines, 1):
+        lines: List[Tuple[int, str]] = list(enumerate(text.splitlines(), 1))
+        if path.suffix.lower() == ".ipynb":
+            code_lines = _notebook_code_lines(text)
+            lines = _raw_notebook_lines(text) if code_lines is None else code_lines
+        for lineno, line in lines:
             if len(line) > 5_000:
                 continue
             loc = f"{rel}:{lineno}"
@@ -203,7 +277,7 @@ def audit_models(root: Path) -> Dict[str, Any]:
                         if isinstance(name, str) and JS_PACKAGES_RE.match(name):
                             _add(sdks, name, f"{rel}:1", kind="dependency")
             else:
-                for lineno, line in enumerate(lines, 1):
+                for lineno, line in lines:
                     for m in PY_PKG_RE.finditer(line):
                         _add(sdks, m.group(1).lower(), f"{rel}:{lineno}", kind="dependency")
 
@@ -344,9 +418,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
             draft["reference_output"] = reference
         drafts.append(draft)
 
-    for path, rel in walk(root, stats):
-        if not _is_prompt_source(rel):
-            continue
+    for path, rel in walk(root, stats, lambda _p, r: _is_prompt_source(r)):
         text = read_text(path, stats)
         if text is None:
             continue

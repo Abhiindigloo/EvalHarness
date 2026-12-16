@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
 import os
 import re
+import statistics
 import time
 import unicodedata
 import urllib.error
@@ -55,8 +57,21 @@ class ConfigError(ValueError):
     """Raised for invalid configuration. Messages never include secrets."""
 
 
+RATE_LIMITED = "rate_limited"
+
+
 class ModelCallError(RuntimeError):
-    """Raised when a provider call fails after retries."""
+    """Raised when a provider call fails after retries. `kind` is "rate_limited" when the provider still
+    answered HTTP 429 after the retries (a quota or throughput limit, not a quality result), else "error"."""
+
+    def __init__(self, message: str, kind: str = "error") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def is_rate_limited(record: Dict[str, Any]) -> bool:
+    """True for an attempt that ended on HTTP 429: its quality was never measured."""
+    return record.get("error_kind") == RATE_LIMITED
 
 
 # --------------------------------------------------------------------------
@@ -162,7 +177,22 @@ def validate_base_url(url: str) -> str:
         raise ConfigError("base_url must use https (http is allowed only for localhost/loopback).")
     if parts.query or parts.fragment:
         raise ConfigError("base_url must not include a query string or fragment.")
-    return url.rstrip("/")
+    base = url.rstrip("/")
+    # Every provider adapter appends its own version path (/v1/..., /v1beta/...), so a base URL written
+    # in the common ".../v1" form would call ".../v1/v1/..." and return 404 on every request.
+    # Repeated until none is left, so validating an already-stored base_url again (routing re-reads the
+    # one saved in results.json) can never give a different endpoint from the one that was evaluated.
+    stripped = True
+    while stripped:
+        stripped = False
+        for suffix in ("/v1beta", "/v1"):
+            if base.lower().endswith(suffix):
+                base = base[: -len(suffix)].rstrip("/")
+                stripped = True
+                break
+    if not urllib.parse.urlsplit(base).hostname:
+        raise ConfigError(f"base_url has no host: {url!r}")
+    return base
 
 
 def number_in_range(value: Any, name: str, lo: float, hi: float) -> float:
@@ -332,7 +362,8 @@ EXAMPLE_STATUSES = ("pass", "fail", "mixed", "no_data")
 
 def results_schema_version(results: Any) -> int:
     """Return 1 or 2 for a results.json object written by eval_models.py; raise ConfigError otherwise."""
-    version = RESULTS_SCHEMAS.get(results.get("schema")) if isinstance(results, dict) else None
+    schema = results.get("schema") if isinstance(results, dict) else None
+    version = RESULTS_SCHEMAS.get(schema) if isinstance(schema, str) else None
     if version is None:
         raise ConfigError("results must be the full results.json object written by eval_models.py "
                           f"(\"schema\": \"{RESULTS_SCHEMA_V2}\" or \"{RESULTS_SCHEMA_V1}\").")
@@ -374,7 +405,8 @@ def example_fingerprint(text: str, checks: List[Dict[str, Any]], tags: List[str]
         "tags": sorted(tags),
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    # surrogatepass: json.loads accepts an escaped lone surrogate, and the fingerprint must not crash on it.
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def example_status(outcomes: List[bool]) -> str:
@@ -397,13 +429,19 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
     """Coverage and evidence for one candidate: examples vs attempts, per-example statuses, per-tag groups.
 
     `examples` is a list of {"id", "tags"}; `repeats` is the configured repeats (None if unknown).
-    Overall figures always come from unique examples; tag groups can overlap."""
+    Overall figures always come from unique examples; tag groups can overlap. A rate-limited attempt
+    (HTTP 429 after retries) is counted on its own and is not a completed attempt: its quality was never
+    measured, so it stays incomplete evidence rather than a failure."""
     outcomes: Dict[str, List[bool]] = {ex["id"]: [] for ex in examples}
     errors = {eid: 0 for eid in outcomes}
+    limited = {eid: 0 for eid in outcomes}
     missing = {eid: {"cost": 0, "usage": 0, "latency": 0} for eid in outcomes}
     for rec in records:
         eid = rec.get("example")
         if rec.get("candidate") != candidate_id or eid not in outcomes:
+            continue
+        if is_rate_limited(rec):
+            limited[eid] += 1
             continue
         outcomes[eid].append(bool(rec.get("passed")) and not rec.get("error"))
         if rec.get("error"):
@@ -424,11 +462,14 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
             "completed_attempts": completed,
             "incomplete_attempts": (scheduled - completed) if scheduled is not None else None,
             "errored_attempts": sum(errors[i] for i in ids),
+            "rate_limited_attempts": sum(limited[i] for i in ids),
             "missing_measurements": {k: sum(missing[i][k] for i in ids) for k in ("cost", "usage", "latency")},
         }
 
     groups: Dict[str, List[str]] = {}
     for ex in examples:
+        if not ex.get("tags_known", True):  # version 1: no tags recorded, so no tag groups (not "untagged")
+            continue
         for tag in ex.get("tags") or [UNTAGGED]:
             groups.setdefault(tag, []).append(ex["id"])
     return {
@@ -464,9 +505,13 @@ REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
 
-def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]:
+def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None,
+                         require_quality: Any = False) -> Dict[str, Any]:
     """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
-    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
+    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected.
+
+    Rules that set no pass-rate rule keep the run's pass_threshold as `min_pass_rate`, so a latency or
+    require rule never makes a model that fails every check eligible."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError(f"{where} must be a non-empty object of rules.")
     allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of", "judged_on"}
@@ -508,7 +553,47 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
             raise ConfigError(f"{where}.require must list any of: {', '.join(REQUIRE_KINDS)}.")
         rules["require"] = sorted(set(req))
+    rules = with_pass_floor(rules, pass_threshold)
+    if not any(key != "require" for key in rules) and not rules.get("require"):
+        raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
+    if require_quality and not any(key in rules for key in QUALITY_RULES):
+        hint = ("set pass_threshold in the eval config" if require_quality == "config"
+                else "these results record no pass_threshold set by their config")
+        raise ConfigError(f"{where} sets no pass-rate rule, so a model that fails every check could be eligible. "
+                          f"Add min_pass_rate, min_example_pass_rate or min_tag_pass_rate ({hint}).")
     return rules
+
+
+QUALITY_RULES = ("min_pass_rate", "min_example_pass_rate", "min_tag_pass_rate")
+LATENCY_FIELDS = {"max_p95_ms": ("p95_latency_ms", "p95"), "max_median_ms": ("median_latency_ms", "median")}
+
+
+def percentile(values: List[float], pct: float) -> Optional[float]:
+    """Nearest-rank percentile: the eval script's p95 and its latency bounds both use this one definition."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
+
+
+def latency_bounds(latencies: List[float], errored: int) -> Optional[Dict[str, List[Optional[float]]]]:
+    """Lowest and highest possible median and p95 when errored attempts (timeouts included) have no latency:
+    counted as 0 ms for the low bound and as unbounded for the high bound (None). None when nothing errored."""
+    if not errored or not latencies:
+        return None
+    inf = float("inf")
+    low, high = latencies + [0.0] * errored, latencies + [inf] * errored
+    finite = lambda v: None if v is None or v == inf else float(v)
+    return {"median": [finite(statistics.median(low)), finite(statistics.median(high))],
+            "p95": [finite(percentile(low, 0.95)), finite(percentile(high, 0.95))]}
+
+
+def with_pass_floor(rules: Dict[str, Any], pass_threshold: Any) -> Dict[str, Any]:
+    """Add the run's pass_threshold as min_pass_rate when the rules set no pass-rate rule of their own."""
+    numeric = isinstance(pass_threshold, (int, float)) and not isinstance(pass_threshold, bool)
+    if not numeric or any(key in rules for key in QUALITY_RULES):
+        return rules
+    return {"min_pass_rate": float(pass_threshold), **rules}
 
 
 def default_eligibility(pass_threshold: Any) -> Dict[str, Any]:
@@ -584,6 +669,19 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({days} days from {today}), {need}"}
 
 
+def _latency_range(stored: Any, stat: str) -> Optional[Tuple[float, Optional[float]]]:
+    """A stored [low, high] latency range, or None when missing or malformed (results.json is user input).
+    low must be a number; high is a number or None (unbounded)."""
+    pair = stored.get(stat) if isinstance(stored, dict) else None
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        return None
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v >= 0
+    low, high = pair
+    if not num(low) or not (high is None or (num(high) and high >= low)):
+        return None
+    return float(low), (float(high) if high is not None else None)
+
+
 def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: Optional[Dict[str, Any]],
                          examples: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Apply validated rules to one candidate's summary row and evidence.
@@ -605,24 +703,41 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         low, high = _example_rate_bounds([ex["id"] for ex in examples], evidence) if evidence else (None, None)
         reasons.append(_rate_check("min_example_pass_rate", rules["min_example_pass_rate"], low, high,
                                    "example pass rate"))
+    tags_known = all(ex.get("tags_known", True) for ex in examples)
     for tag, minimum in (rules.get("min_tag_pass_rate") or {}).items():
         ids = [ex["id"] for ex in examples if tag in (ex.get("tags") or [UNTAGGED])]
         rule = f"min_tag_pass_rate.{tag}"
+        if not tags_known:
+            reasons.append({"rule": rule, "outcome": "unknown", "detail": "these results do not record example tags (version 1)"})
+            continue
         if not ids:
             reasons.append({"rule": rule, "outcome": "unknown", "detail": f"no examples tagged {tag!r} in these results"})
             continue
         low, high = _example_rate_bounds(ids, evidence) if evidence else (None, None)
         reasons.append(_rate_check(rule, minimum, low, high, f"{tag!r} example pass rate"))
     missing = (evidence or {}).get("missing_measurements") or {}
-    for key, field in (("max_p95_ms", "p95_latency_ms"), ("max_median_ms", "median_latency_ms")):
+    for key, (field, stat) in LATENCY_FIELDS.items():
         if key not in rules:
             continue
         value = row.get(field)
         unfinished = (evidence or {}).get("incomplete_attempts") or 0
-        if value is None or missing.get("latency") or unfinished:
+        errored = (evidence or {}).get("errored_attempts") or row.get("errors") or 0
+        bounds = _latency_range(row.get("latency_bounds_ms"), stat) if errored else None
+        if value is not None and not missing.get("latency") and not unfinished and errored and bounds:
+            # Errored attempts (timeouts included) have no latency: judge the range they allow.
+            low, high = bounds
+            limit = rules[key]
+            span = f"{stat} latency between {low:,.0f} ms and " + (f"{high:,.0f} ms" if high is not None else "unbounded")
+            detail = f"{span} ({errored} errored attempts have no latency), limit {limit:,.0f} ms"
+            outcome = ("fail" if low is not None and low > limit
+                       else "pass" if high is not None and high <= limit else "unknown")
+            reasons.append({"rule": key, "outcome": outcome, "detail": detail})
+        elif value is None or missing.get("latency") or unfinished or errored:
             # A percentile can move either way when more attempts arrive, so no verdict until all are in.
             gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
-                   else f"{unfinished} scheduled attempts not completed" if unfinished else "no latency measured")
+                   else f"{unfinished} scheduled attempts not completed" if unfinished
+                   else f"{errored} errored attempts (such as timeouts) have no latency and these results "
+                        "carry no latency range" if errored else "no latency measured")
             reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
         else:
             ok = value <= rules[key]
@@ -675,10 +790,18 @@ def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = Non
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
     None when the file has none of these: verdicts then come from each row's recorded meets_threshold.
     This is for judging saved results, so a retirement rule without a user-set `as_of` is dated today."""
+    # The run's pass_threshold is a floor for explicit rules only when its config set it (1.0 is just the default).
+    # Older files have no pass_threshold_set: any value other than the 1.0 default must have been set by hand.
+    threshold = results.get("pass_threshold")
+    marked = results.get("pass_threshold_set")
+    numeric = isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+    was_set = bool(marked) if marked is not None else (numeric and threshold != 1.0)
+    threshold = threshold if was_set else None
     if rules is not None:
-        return _judged_today(validate_eligibility(rules))
+        return _judged_today(validate_eligibility(rules, pass_threshold=threshold, require_quality=True))
     if results.get("eligibility_rules"):
-        return _judged_today(validate_eligibility(results["eligibility_rules"]))
+        # Stored rules are already final (the eval script added any floor when it ran).
+        return _judged_today(validate_eligibility(results["eligibility_rules"], "eligibility_rules"))
     if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
         return default_eligibility(results["pass_threshold"])
     return None
@@ -701,7 +824,11 @@ def row_verdict(row: Dict[str, Any], rules: Optional[Dict[str, Any]], evidence: 
 
 def apply_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """Eligibility verdict per candidate id for a results object (v1 or v2); rules as in resolve_rules()."""
-    rules = resolve_rules(results, rules)
+    return verdicts_under(results, resolve_rules(results, rules))
+
+
+def verdicts_under(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Verdict per candidate id under rules that are already resolved (no floor or default is added)."""
     examples = results_examples(results)
     return {row["id"]: row_verdict(row, rules, results_evidence(results, row["id"]), examples)
             for row in results.get("summary") or [] if isinstance(row, dict) and "id" in row}
@@ -711,7 +838,8 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Examples of a results object as [{"id", "tags", "fingerprint"}].
 
     Version 1 files have no example list: ids come from the records in first-seen order, tags are
-    empty and fingerprints are None (compatibility with other runs is unknown)."""
+    empty and fingerprints are None (compatibility with other runs is unknown). Their examples carry
+    `tags_known: False`, because an empty list there means "not recorded", not "untagged"."""
     if results_schema_version(results) >= 2 and isinstance(results.get("examples"), list):
         return [{"id": ex.get("id"), "tags": list(ex.get("tags") or []), "fingerprint": ex.get("fingerprint")}
                 for ex in results["examples"] if isinstance(ex, dict)]
@@ -719,7 +847,7 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     for rec in results.get("records") or []:
         if isinstance(rec, dict) and rec.get("example") not in seen:
             seen.append(rec.get("example"))
-    return [{"id": eid, "tags": [], "fingerprint": None} for eid in seen]
+    return [{"id": eid, "tags": [], "fingerprint": None, "tags_known": False} for eid in seen]
 
 
 def _plural(n: int, word: str) -> str:
@@ -741,6 +869,9 @@ def describe_evidence(ev: Optional[Dict[str, Any]]) -> Dict[str, str]:
     summary = (f"{', '.join(parts[:3])}{'; ' + parts[3] if len(parts) > 3 else ''}. Examples: {st['pass']} pass, "
                f"{st['mixed']} mixed, {st['fail']} fail, {st['no_data']} no data")
     gaps = []
+    if ev.get("rate_limited_attempts"):
+        gaps.append(f"{_plural(ev['rate_limited_attempts'], 'rate-limited attempt')} (HTTP 429; quality not "
+                    "measured, so not counted as failures)")
     if ev.get("errored_attempts"):
         gaps.append(f"{_plural(ev['errored_attempts'], 'errored attempt')} (counted as failures)")
     missing = {k: v for k, v in (ev.get("missing_measurements") or {}).items() if v}
@@ -782,21 +913,30 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
     for row in rows:
         ev = results_evidence(results, row["id"])
         text = describe_evidence(ev)
-        if ev is None and isinstance(row.get("errors"), int) and row["errors"]:
-            # Summary-only files still record how many calls errored; keep that known gap visible.
-            text["gaps"] = f"{_plural(row['errors'], 'errored attempt')} (counted as failures)"
+        if ev is None:
+            # Summary-only files still record how many calls errored or were rate-limited; keep those gaps visible.
+            known = []
+            if isinstance(row.get("rate_limited"), int) and row["rate_limited"]:
+                known.append(f"{_plural(row['rate_limited'], 'rate-limited attempt')} (HTTP 429; quality not "
+                             "measured, so not counted as failures)")
+            if isinstance(row.get("errors"), int) and row["errors"]:
+                known.append(f"{_plural(row['errors'], 'errored attempt')} (counted as failures)")
+            text["gaps"] = "; ".join(known)
         entry = {
             "id": row["id"], "model": row.get("model"),
             "attempt_pass_rate": row.get("pass_rate"), "attempts_passed": row.get("passed"), "attempts": row.get("calls"),
             "example_pass_rate": ev.get("example_pass_rate") if ev else None,
             "evidence_summary": text["summary"], "evidence_gaps": text["gaps"],
             "errored_attempts": row.get("errors") if ev is None else ev.get("errored_attempts"),
+            "rate_limited_attempts": (row.get("rate_limited") if ev is None
+                                      else ev.get("rate_limited_attempts", row.get("rate_limited"))),
             "eligibility": row_verdict(row, rules_used, ev, examples),
         }
         if ev:
             entry.update({k: ev.get(k) for k in ("unique_examples", "configured_repeats", "scheduled_attempts",
                                                   "completed_attempts", "incomplete_attempts", "errored_attempts",
                                                   "missing_measurements", "statuses")})
+            entry["rate_limited_attempts"] = ev.get("rate_limited_attempts", row.get("rate_limited"))
             entry["by_tag"] = ev.get("by_tag") or {}
         candidates.append(entry)
     return {
@@ -805,7 +945,8 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
         "unique_examples": len(examples) if examples else None,
         "configured_repeats": results.get("repeats"),
         "tags": tags,
-        "untagged_examples": sum(1 for ex in examples if not ex["tags"]) if examples else None,
+        "untagged_examples": (sum(1 for ex in examples if not ex["tags"])
+                              if examples and all(ex.get("tags_known", True) for ex in examples) else None),
         "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "unknown",
         "eligibility_rules": rules_used if rules_used is not None else {},
         "notes": notes + ([] if rules_used is not None else
@@ -817,18 +958,14 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
 
 def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
-    With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
-    rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
-    so a verdict saved at eval time can go stale. A user-set `as_of` is kept, so those verdicts stay fixed.
-    Without `as_of` the retirement rule is judged on today's date (UTC), recorded as `judged_on`; the
-    `judged_on` an earlier run stored is replaced, never reused."""
-    if rules is None:
-        stored = results.get("eligibility_rules")
-        if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
-            return results
-        rules = stored
+    With rules None, the rules the evidence report uses are applied (stored rules, else the run's
+    pass_threshold; see resolve_rules), so ranking, routing and the evidence report always agree. Only a
+    file with neither is returned unchanged: rows then keep their recorded meets_threshold. A retirement
+    rule is judged on today's date (UTC, recorded as `judged_on`) unless a user-set `as_of` fixes it."""
     rules = resolve_rules(results, rules)
-    verdicts = apply_eligibility(results, rules)
+    if rules is None:
+        return results
+    verdicts = verdicts_under(results, rules)  # resolved once: stored rules are not topped up again
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
             for r in results.get("summary") or []]
     return dict(results, summary=rows, eligibility_rules=rules)
@@ -910,7 +1047,7 @@ _SECRET_RES = [
 _CARD_RE = re.compile(r"(?<![\d.])\d(?:[ -]?\d){12,18}(?![\d.])")
 _AADHAAR_RE = re.compile(r"(?<![\d.])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\d.])")
 _PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b")
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _UPI_RE = re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}(?![\w.@-])")
 _MOBILE_RE = re.compile(r"(?<![\d+])(?:\+91[ -]?|91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)")
 
@@ -1067,12 +1204,23 @@ def _read_key(candidate: Candidate) -> Optional[str]:
 
 
 def _scrub(text: str, secret: Optional[str]) -> str:
-    text = text[:500]
-    return text.replace(secret, "[redacted]") if secret else text
+    # Redact first: truncating first could cut the secret in two and leave its first part in the message.
+    if not secret:
+        return text[:500]
+    text = text.replace(secret, "[redacted]")
+    # The text may itself be cut short (only the first part of an error body is read), ending in the
+    # first part of the key. Mask the longest such ending of 6+ characters.
+    for size in range(min(len(secret) - 1, len(text)), 5, -1):
+        if text.endswith(secret[:size]):
+            text = text[: -size] + "[redacted]"
+            break
+    return text[:500]
 
 
 def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: float,
                secret: Optional[str]) -> tuple:
+    """POST JSON and return (response object, retries, seconds the final attempt took). The time excludes
+    earlier failed attempts and the waits between them, so retries do not inflate reported latency."""
     data = json.dumps(body).encode("utf-8")
     retries = 0
     while True:
@@ -1080,15 +1228,29 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
         request.add_header("Content-Type", "application/json")
         for name, value in headers.items():
             request.add_unredirected_header(name, value)
+        attempt_started = time.perf_counter()
         try:
             with _OPENER.open(request, timeout=timeout) as response:
                 payload = response.read(MAX_RESPONSE_BYTES + 1)
+            elapsed = time.perf_counter() - attempt_started
             if len(payload) > MAX_RESPONSE_BYTES:
                 raise ModelCallError("Response exceeded the 10 MiB limit.")
-            return json.loads(payload.decode("utf-8")), retries
+            text = payload.decode("utf-8")
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                raise
+            except (ValueError, RecursionError):  # e.g. a number too long to convert, or nesting too deep
+                raise ModelCallError("Provider returned JSON that could not be read.") from None
+            if not isinstance(parsed, dict):
+                raise ModelCallError("Provider returned JSON that is not an object.")
+            return parsed, retries, elapsed
         except urllib.error.HTTPError as exc:
             status = exc.code
-            detail = _scrub(exc.read(2000).decode("utf-8", "replace"), secret)
+            try:
+                detail = _scrub(exc.read(2000).decode("utf-8", "replace"), secret)
+            except (OSError, http.client.HTTPException, ValueError):
+                detail = "(error body could not be read)"  # the connection failed after the status line
             if (status == 429 or status >= 500) and retries < MAX_RETRIES:
                 wait = 2.0 ** retries
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -1097,11 +1259,23 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
                 time.sleep(min(wait, MAX_RETRY_WAIT_S))
                 retries += 1
                 continue
-            raise ModelCallError(f"HTTP {status}: {detail}") from None
+            raise ModelCallError(f"HTTP {status}: {detail}",
+                                 kind=RATE_LIMITED if status == 429 else "error") from None
         except urllib.error.URLError as exc:
             raise ModelCallError(f"Network error: {_scrub(str(exc.reason), secret)}") from None
         except json.JSONDecodeError:
             raise ModelCallError("Provider returned non-JSON content.") from None
+        except (OSError, http.client.HTTPException) as exc:
+            # A timeout or dropped connection while reading the response is not wrapped in URLError.
+            detail = _scrub(f"{type(exc).__name__}: {exc}".rstrip(": "), secret)
+            raise ModelCallError(f"Network error: {detail}") from None
+        except UnicodeDecodeError:
+            raise ModelCallError("Provider returned content that is not valid UTF-8.") from None
+        except ValueError:
+            # Raised while the request is built, e.g. a key or URL with characters a header cannot carry.
+            # The exception text can contain the key, so it is not included.
+            raise ModelCallError("Could not build the request: check the API key and base_url for "
+                                 "unusual characters (for example a pasted smart quote).") from None
 
 
 # --------------------------------------------------------------------------
@@ -1112,9 +1286,16 @@ def _int_or_none(value: Any) -> Optional[int]:
 
 
 def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallResult:
-    """Send one prompt and return text, normalized usage, and latency."""
+    """Send one prompt and return text, normalized usage, and latency. Every provider-side failure,
+    including a reply whose fields have the wrong type, is a ModelCallError."""
+    try:
+        return _call_model(candidate, prompt, settings)
+    except (AttributeError, KeyError, IndexError, TypeError):
+        raise ModelCallError("Provider reply has an unexpected shape (a field has the wrong type).") from None
+
+
+def _call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallResult:
     key = _read_key(candidate)
-    started = time.perf_counter()
     if candidate.provider == "anthropic":
         body: Dict[str, Any] = {
             "model": candidate.model,
@@ -1126,7 +1307,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         if settings.temperature is not None:
             body["temperature"] = settings.temperature
         headers = {"x-api-key": key or "", "anthropic-version": ANTHROPIC_VERSION}
-        data, retries = _post_json(f"{candidate.base_url}/v1/messages", headers, body, settings.timeout_s, key)
+        data, retries, took = _post_json(f"{candidate.base_url}/v1/messages", headers, body, settings.timeout_s, key)
         blocks = data.get("content") if isinstance(data, dict) else None
         text = "".join(b.get("text", "") for b in blocks or [] if isinstance(b, dict) and b.get("type") == "text")
         u = data.get("usage") or {}
@@ -1144,7 +1325,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
             body["generationConfig"]["temperature"] = settings.temperature
         model_path = urllib.parse.quote(candidate.model, safe="")
         url = f"{candidate.base_url}/v1beta/models/{model_path}:generateContent"
-        data, retries = _post_json(url, {"x-goog-api-key": key or ""}, body, settings.timeout_s, key)
+        data, retries, took = _post_json(url, {"x-goog-api-key": key or ""}, body, settings.timeout_s, key)
         cands = data.get("candidates") or []
         first = cands[0] if cands and isinstance(cands[0], dict) else {}
         parts = (first.get("content") or {}).get("parts") or []
@@ -1167,7 +1348,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         if settings.temperature is not None:
             body["temperature"] = settings.temperature
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        data, retries = _post_json(f"{candidate.base_url}/v1/chat/completions", headers, body,
+        data, retries, took = _post_json(f"{candidate.base_url}/v1/chat/completions", headers, body,
                                    settings.timeout_s, key)
         choices = data.get("choices") or []
         first = choices[0] if choices and isinstance(choices[0], dict) else {}
@@ -1178,7 +1359,7 @@ def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRes
         usage = Usage(None if prompt_tokens is None else max(prompt_tokens - cached, 0), cached,
                       _int_or_none(u.get("completion_tokens")))
         finish = first.get("finish_reason")
-    latency = (time.perf_counter() - started) * 1000
+    latency = took * 1000
     result = CallResult(text=text if isinstance(text, str) else "", usage=usage, latency_ms=latency,
                         retries=retries, raw_finish=finish if isinstance(finish, str) else None)
     if not usage.known:

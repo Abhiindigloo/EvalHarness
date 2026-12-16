@@ -52,9 +52,9 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
             raise core.ConfigError(f"--chain names ids not in results: {unknown}")
         return manual, []
     passing = [r for r in rows.values() if core.row_is_eligible(r)]
-    priced = sorted((r for r in passing if r.get("cost_known")),
-                    key=lambda r: (r["cost_per_pass_usd"] if r.get("cost_per_pass_usd") is not None
-                                   else float("inf"), -r["pass_rate"]))
+    # Only models with a cost per passing attempt can be placed by it; the rest count as unknown cost.
+    has_cost = lambda r: bool(r.get("cost_known")) and r.get("cost_per_pass_usd") is not None
+    priced = sorted((r for r in passing if has_cost(r)), key=lambda r: (r["cost_per_pass_usd"], -r["pass_rate"]))
     chain: List[str] = []
     dropped: List[str] = []
     best_rate = -1.0
@@ -65,7 +65,7 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
         else:
             dropped.append(row["id"])
     if include_unknown:
-        chain += [r["id"] for r in passing if not r.get("cost_known")]
+        chain += [r["id"] for r in passing if not has_cost(r)]
     if not chain:
         raise core.ConfigError("No eligible candidate with a known cost. Re-run the eval, relax the eligibility rules, "
                                "add verified prices, pass --include-unknown-cost, or set --chain.")
@@ -88,6 +88,9 @@ def litellm_yaml(chain: List[core.Candidate], timeout_s: float) -> str:
         if cand.api_key_env:
             lines.append(f"      api_key: {_q('os.environ/' + cand.api_key_env)}")
         if cand.provider == "openai_compatible":
+            lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
+        elif cand.provider == "openai" and cand.base_url != core.DEFAULT_BASE_URLS["openai"]:
+            # base_url is stored without /v1 (validate_base_url); the OpenAI client expects api_base with it.
             lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
         elif cand.base_url != core.DEFAULT_BASE_URLS[cand.provider]:
             lines.append(f"      api_base: {_q(cand.base_url)}")
@@ -168,6 +171,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             guard_checks = (graw or {}).get("checks") or []
         manual = [x.strip() for x in args.chain.split(",") if x.strip()] if args.chain else None
         rules = json.loads(args.eligibility.read_text(encoding="utf-8")) if args.eligibility else None
+        if args.eligibility and rules is None:
+            raise core.ConfigError(f"{args.eligibility}: must hold a JSON object of eligibility rules, not null.")
         routing, chain, yaml_text = build_routing(results, guard_checks, manual,
                                                   args.include_unknown_cost, args.pii_policy, rules)
     except (core.ConfigError, OSError, json.JSONDecodeError, KeyError) as exc:
