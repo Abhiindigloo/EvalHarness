@@ -199,9 +199,19 @@ class ChecksTest(unittest.TestCase):
                         r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", r"^([a-z0-9-]+\.)+[a-z]{2,}$", r"(\d{1,3}\.){3}\d{1,3}",
                         r"(a{2}){101}", r"((ab){10}){50}", r"(a|b){200}"):
             self.assertEqual(core.validate_checks([{"type": "regex", "pattern": pattern}], "t")[0]["pattern"], pattern)
+        # A probe is only a sample: ^prefix(a+)+$ passes it but backtracks after its prefix. Matching itself is
+        # time-limited, so such a reply fails the check instead of hanging the run, the router or the server.
+        started = time.monotonic()
+        failures = core.run_checks("prefix" + "a" * 30 + "!", [{"type": "regex", "pattern": r"^prefix(a+)+$"}])
+        self.assertLess(time.monotonic() - started, core.REGEX_MATCH_TIMEOUT_S + 2.0)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("did not finish", failures[0])
+        self.assertEqual(core.run_checks("yes no", [{"type": "regex", "pattern": r"(yes|no)+"}]), [])  # in a subprocess
+        self.assertEqual(len(core.run_checks("maybe", [{"type": "regex", "pattern": r"(yes|no)+"}])), 1)
         # Simple patterns (no repeat around a repeat, alternation, lookaround or backreference) never start a probe.
         with unittest.mock.patch.object(core.subprocess, "run", side_effect=AssertionError("probed")):
             core.validate_checks([{"type": "regex", "pattern": r'^\s*\{"category": "\w+"\}\s*$'}], "t")
+            self.assertEqual(core.run_checks('{"category": "bug"}', [{"type": "regex", "pattern": r'"\w+"'}]), [])
 
 
 class ValidationTest(unittest.TestCase):

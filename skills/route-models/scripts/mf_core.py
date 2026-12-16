@@ -16,6 +16,7 @@ copies drift apart (see tests/test_all.py).
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -393,19 +394,54 @@ print("ok")
 """
 
 
+REGEX_MATCH_TIMEOUT_S = 2.0
+_MATCH_SCRIPT = "import json, re, sys\npattern, text = json.loads(sys.stdin.read())\n" \
+                "print('1' if re.search(pattern, text) else '0')\n"
+
+
+@functools.lru_cache(maxsize=256)
+def regex_is_simple(pattern: str) -> bool:
+    """True if no repeat in the pattern wraps another repeat, an alternation, a lookaround or a backreference.
+
+    Only patterns that are not simple can backtrack exponentially, so only they need a time limit."""
+    try:
+        return not _repeats_a_complex_part(_sre_parse.parse(pattern))
+    except Exception:  # the parser is internal; treat a pattern it cannot read as not simple
+        return False
+
+
+def regex_search(pattern: str, text: str) -> Optional[bool]:
+    """re.search with a time limit: True or False, or None if it did not finish within REGEX_MATCH_TIMEOUT_S.
+
+    Python's re cannot be interrupted, and no check of the pattern alone can prove it safe for every reply
+    (^prefix(a+)+$ only backtracks after its prefix). So a simple pattern runs here, and any other runs in a
+    separate Python process that is stopped at the time limit."""
+    if regex_is_simple(pattern):
+        return re.search(pattern, text) is not None
+    try:
+        proc = subprocess.run([sys.executable or "python3", "-I", "-S", "-c", _MATCH_SCRIPT],
+                              input=json.dumps([pattern, text]), capture_output=True, text=True,
+                              timeout=REGEX_MATCH_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    answer = proc.stdout.strip()
+    return None if proc.returncode or answer not in ("0", "1") else answer == "1"
+
+
 def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
-    """True if the regex can take exponential time on some replies, or could not be shown not to.
+    """True if the regex shows exponential backtracking on short probes, or the probe cannot finish.
+
+    This gives early feedback when a config or guard is validated. It is a sample, not a proof (a pattern can
+    backtrack only after a prefix the probe does not contain), so matching itself is also time-limited: see
+    regex_search.
 
     Python's re has no timeout, so a pattern such as (a+)+$ could hang a run, the router or the MCP server on
     one unlucky reply. A pattern in which no repeat wraps another repeat, an alternation, a lookaround or a
     backreference is accepted at once. Any other pattern is probed in a separate Python process with a hard
     time limit (REGEX_PROBE_TIMEOUT_S): it is rejected if its match time grows exponentially on short inputs,
     if the probe does not finish in time, or if the probe cannot be run."""
-    try:
-        if not _repeats_a_complex_part(_sre_parse.parse(compiled.pattern, compiled.flags)):
-            return False
-    except Exception:  # the parser is internal; if it fails, fall through to the probe
-        pass
+    if regex_is_simple(compiled.pattern):
+        return False
     try:
         proc = subprocess.run([sys.executable or "python3", "-I", "-S", "-c", _PROBE_SCRIPT],
                               input=json.dumps([compiled.pattern, compiled.flags]), capture_output=True,
@@ -1113,7 +1149,11 @@ def run_checks(text: str, checks: List[Dict[str, Any]]) -> List[str]:
             elif kind == "exact" and subject.strip() != value.strip():
                 failures.append("not an exact match")
         elif kind == "regex":
-            if not re.search(check["pattern"], text[:MAX_REGEX_SUBJECT_CHARS]):
+            found = regex_search(check["pattern"], text[:MAX_REGEX_SUBJECT_CHARS])
+            if found is None:
+                failures.append(f"/{check['pattern']}/ did not finish within {REGEX_MATCH_TIMEOUT_S:g} s "
+                                "(counted as a failure)")
+            elif not found:
                 failures.append(f"no match for /{check['pattern']}/")
         elif kind == "json_keys":
             try:

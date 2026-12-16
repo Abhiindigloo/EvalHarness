@@ -363,6 +363,11 @@ class McpProtocolTest(unittest.TestCase):
             self.assertTrue(redos["isError"])
             self.assertIn("exponential time", redos["content"][0]["text"])
             self.assertLess(time.monotonic() - started, 5.0)  # answered at once, not after the regex ran
+            started = time.monotonic()
+            late = result_json(c.call("modelfinder_check_output", {"text": "prefix" + "a" * 30 + "!",
+                                                                   "checks": [{"type": "regex", "pattern": "^prefix(a+)+$"}]}))
+            self.assertFalse(late["passed"])  # stopped at the time limit; the server stays responsive
+            self.assertLess(time.monotonic() - started, 6.0)
 
             cand = {"id": "c1", "provider": "anthropic", "model": "claude-test", "api_key_env": "ANTHROPIC_API_KEY",
                     "price_per_million": None}
