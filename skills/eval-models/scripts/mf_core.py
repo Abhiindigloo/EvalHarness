@@ -469,7 +469,7 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
     "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError(f"{where} must be a non-empty object of rules.")
-    allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of"}
+    allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of", "judged_on"}
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise ConfigError(f"{where}: unknown rule(s) {unknown}. Allowed: {', '.join(sorted(allowed))}.")
@@ -499,6 +499,10 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
         if RETIREMENT_RULE not in raw:
             raise ConfigError(f"{where}.as_of only applies together with {RETIREMENT_RULE}.")
         rules["as_of"] = parse_iso_date(raw["as_of"], f"{where}.as_of").isoformat()
+    if "judged_on" in raw:  # written by the tools, not by users: the date a rule without as_of was judged on
+        if RETIREMENT_RULE not in raw:
+            raise ConfigError(f"{where}.judged_on only applies together with {RETIREMENT_RULE}.")
+        rules["judged_on"] = parse_iso_date(raw["judged_on"], f"{where}.judged_on").isoformat()
     if "require" in raw:
         req = raw["require"]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
@@ -619,7 +623,8 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
             reasons.append({"rule": key, "outcome": "pass" if ok else "fail",
                             "detail": f"{field.split('_')[0]} latency {value:,.0f} ms, limit {rules[key]:,.0f} ms"})
     if RETIREMENT_RULE in rules:
-        reasons.append(_retirement_check(row.get("lifecycle"), rules[RETIREMENT_RULE], rules.get("as_of")))
+        reasons.append(_retirement_check(row.get("lifecycle"), rules[RETIREMENT_RULE],
+                                         rules.get("as_of") or rules.get("judged_on")))
     for kind in rules.get("require") or []:
         rule = f"require.{kind}"
         if kind == "cost":
@@ -648,13 +653,26 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
     return {"status": status, "reasons": reasons}
 
 
+def _judged_today(rules: Dict[str, Any]) -> Dict[str, Any]:
+    """Rules for judging saved results now. A user-set `as_of` fixes the date and is kept. Without it the
+    retirement rule is judged on today's date (UTC), recorded as `judged_on`; the `judged_on` an earlier run
+    stored is replaced, never reused, because a retirement date comes closer as days pass."""
+    if RETIREMENT_RULE not in rules:
+        return rules
+    fresh = {k: v for k, v in rules.items() if k != "judged_on"}
+    if "as_of" not in fresh:
+        fresh["judged_on"] = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    return fresh
+
+
 def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
-    None when the file has none of these: verdicts then come from each row's recorded meets_threshold."""
+    None when the file has none of these: verdicts then come from each row's recorded meets_threshold.
+    This is for judging saved results, so a retirement rule without a user-set `as_of` is dated today."""
     if rules is not None:
-        return validate_eligibility(rules)
+        return _judged_today(validate_eligibility(rules))
     if results.get("eligibility_rules"):
-        return validate_eligibility(results["eligibility_rules"])
+        return _judged_today(validate_eligibility(results["eligibility_rules"]))
     if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
         return default_eligibility(results["pass_threshold"])
     return None
@@ -795,13 +813,15 @@ def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
     With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
     rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
-    so a verdict saved at eval time can go stale. A stored `as_of` is kept, so those verdicts stay fixed."""
+    so a verdict saved at eval time can go stale. A user-set `as_of` is kept, so those verdicts stay fixed.
+    Without `as_of` the retirement rule is judged on today's date (UTC), recorded as `judged_on`; the
+    `judged_on` an earlier run stored is replaced, never reused."""
     if rules is None:
         stored = results.get("eligibility_rules")
         if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
             return results
         rules = stored
-    rules = validate_eligibility(rules)
+    rules = resolve_rules(results, rules)
     verdicts = apply_eligibility(results, rules)
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
             for r in results.get("summary") or []]

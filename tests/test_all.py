@@ -7,6 +7,7 @@ provider is called and no real key is needed.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -350,10 +351,13 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual({k: r["eligibility"]["status"] for k, r in rows.items()},
                              {"strong": "eligible", "cheap": "ineligible"})
             self.assertEqual(results["recommendation"]["cheapest_passing"], "strong")
-            # The run's date is stored with the rule, so a later re-rank gives the same verdict.
-            stamped = results["eligibility_rules"]["as_of"]
+            # The run's date is recorded as judged_on, apart from as_of (which only the user sets).
+            stamped = results["eligibility_rules"]["judged_on"]
             self.assertEqual(stamped, results["started_utc"][:10])
-            self.assertEqual(core.resolve_rules(results)["as_of"], stamped)
+            self.assertNotIn("as_of", results["eligibility_rules"])
+            # Re-reading the file dates the rule today, in ranking, routing and the coverage report alike.
+            today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            self.assertEqual(core.resolve_rules(results)["judged_on"], today)
             self.assertIn(f"at least 90 days before retirement (as of {stamped})", (out / "summary.md").read_text())
             # An explicit as_of is kept as given.
             self.assertEqual(evalmod.stamp_retirement_date({"min_days_before_retirement": 1, "as_of": "2026-01-02"},
@@ -566,6 +570,23 @@ class EligibilityTest(unittest.TestCase):
         fresh = core.with_eligibility(later, None)
         self.assertEqual(fresh["summary"][0]["eligibility"]["status"], "ineligible")
         self.assertEqual(later["summary"][0]["eligibility"]["status"], "eligible")  # input not mutated
+        self.assertEqual(fresh["eligibility_rules"]["as_of"], "2027-02-01")  # a user-set date is kept
+        # A file eval_models.py wrote: judged on its run date then, judged on today's date when re-read.
+        old = dict(row, lifecycle=dict(row["lifecycle"], retires_on="2021-06-01"))
+        saved = {"schema": "model-finder-eval/1", "summary": [old],
+                 "eligibility_rules": {"min_days_before_retirement": 30, "judged_on": "2020-01-01"}}
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        reread = core.with_eligibility(saved, None)
+        self.assertEqual(reread["summary"][0]["eligibility"]["status"], "ineligible")
+        self.assertEqual(reread["eligibility_rules"]["judged_on"], today)
+        self.assertEqual(saved["eligibility_rules"]["judged_on"], "2020-01-01")  # input not mutated
+        report = core.evidence_report(saved)
+        self.assertEqual(report["candidates"][0]["eligibility"]["status"], "ineligible")  # agrees with ranking
+        at_run = core.evaluate_eligibility(old, saved["eligibility_rules"], None, self.EXAMPLES)
+        self.assertEqual(at_run["status"], "eligible")  # what the run itself saw on its own date
+        # Rules given now without as_of are judged today too, whatever judged_on they carry.
+        given = core.with_eligibility(saved, {"min_days_before_retirement": 30, "judged_on": "2020-01-01"})
+        self.assertEqual(given["summary"][0]["eligibility"]["status"], "ineligible")
         # Without a retirement rule, saved verdicts are returned as they are.
         plain = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_pass_rate": 0.5}}
         self.assertIs(core.with_eligibility(plain, None), plain)
