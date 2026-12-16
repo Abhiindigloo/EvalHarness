@@ -33,7 +33,6 @@ Eligibility fixes from review.
 - **Latency limits count errors**: errored attempts (timeouts included) have no latency, so a latency limit is `unknown` while any attempt errored, instead of passing on the successful attempts alone.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
 - **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.
-- **migrate-model**: a replacement whose only open reason is a missing retirement date (none announced) is reported as "passes quality, no announced retirement" and can be recommended and routed to.
 
 New skill: migrate-model.
 
