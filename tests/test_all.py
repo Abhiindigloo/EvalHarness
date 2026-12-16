@@ -692,6 +692,10 @@ class EligibilityTest(unittest.TestCase):
                    "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 4, "p95_latency_ms": 10.0,
                                 "median_latency_ms": 5.0}]}
         self.assertEqual(core.apply_eligibility(results, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+        legacy = {k: v for k, v in results.items() if k != "pass_threshold_set"}  # older file, 0.8 set by hand
+        self.assertEqual(core.apply_eligibility(legacy, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+        with self.assertRaises(core.ConfigError):  # older file at the 1.0 default: no floor to keep
+            core.apply_eligibility(dict(legacy, pass_threshold=1.0), {"max_p95_ms": 2000})
         unset = dict(results, pass_threshold=1.0, pass_threshold_set=False)
         with self.assertRaises(core.ConfigError):
             core.apply_eligibility(unset, {"max_p95_ms": 2000})

@@ -698,7 +698,12 @@ def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = Non
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
     None when the file has none of these: verdicts then come from each row's recorded meets_threshold."""
     # The run's pass_threshold is a floor for explicit rules only when its config set it (1.0 is just the default).
-    threshold = results.get("pass_threshold") if results.get("pass_threshold_set") else None
+    # Older files have no pass_threshold_set: any value other than the 1.0 default must have been set by hand.
+    threshold = results.get("pass_threshold")
+    marked = results.get("pass_threshold_set")
+    numeric = isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+    was_set = bool(marked) if marked is not None else (numeric and threshold != 1.0)
+    threshold = threshold if was_set else None
     if rules is not None:
         return validate_eligibility(rules, pass_threshold=threshold, require_quality=True)
     if results.get("eligibility_rules"):
