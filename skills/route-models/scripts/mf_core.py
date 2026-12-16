@@ -541,7 +541,10 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
             return parsed, retries, elapsed
         except urllib.error.HTTPError as exc:
             status = exc.code
-            detail = _scrub(exc.read(2000).decode("utf-8", "replace"), secret)
+            try:
+                detail = _scrub(exc.read(2000).decode("utf-8", "replace"), secret)
+            except (OSError, http.client.HTTPException, ValueError):
+                detail = "(error body could not be read)"  # the connection failed after the status line
             if (status == 429 or status >= 500) and retries < MAX_RETRIES:
                 wait = 2.0 ** retries
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -559,8 +562,13 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
             # A timeout or dropped connection while reading the response is not wrapped in URLError.
             detail = _scrub(f"{type(exc).__name__}: {exc}".rstrip(": "), secret)
             raise ModelCallError(f"Network error: {detail}") from None
-        except ValueError:
+        except UnicodeDecodeError:
             raise ModelCallError("Provider returned content that is not valid UTF-8.") from None
+        except ValueError:
+            # Raised while the request is built, e.g. a key or URL with characters a header cannot carry.
+            # The exception text can contain the key, so it is not included.
+            raise ModelCallError("Could not build the request: check the API key and base_url for "
+                                 "unusual characters (for example a pasted smart quote).") from None
 
 
 # --------------------------------------------------------------------------
@@ -571,7 +579,15 @@ def _int_or_none(value: Any) -> Optional[int]:
 
 
 def call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallResult:
-    """Send one prompt and return text, normalized usage, and latency."""
+    """Send one prompt and return text, normalized usage, and latency. Every provider-side failure,
+    including a reply whose fields have the wrong type, is a ModelCallError."""
+    try:
+        return _call_model(candidate, prompt, settings)
+    except (AttributeError, KeyError, IndexError, TypeError):
+        raise ModelCallError("Provider reply has an unexpected shape (a field has the wrong type).") from None
+
+
+def _call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallResult:
     key = _read_key(candidate)
     if candidate.provider == "anthropic":
         body: Dict[str, Any] = {
