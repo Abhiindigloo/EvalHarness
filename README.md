@@ -147,6 +147,7 @@ Ten read-only tools, so the same features work as tools in every supported IDE:
 | `modelfinder_draft_eval_examples` | Drafts eval examples from prompt files and fixtures, dropping anything with personal data or secrets |
 | `modelfinder_create_eval_config` · `modelfinder_validate_eval_config` | Builds and checks an eval config: call count, env var names, unpriced models, guard verdict |
 | `modelfinder_check_output` | Tests a reply against eval checks or routing guards |
+| `modelfinder_evidence_report` | How much evidence backs each result: examples vs repeats vs attempts, gaps, per-tag figures and eligibility reasons |
 | `modelfinder_rank_eval_results` | Ranks results by cost per passing answer, with the cost/reliability cascade |
 | `modelfinder_generate_routing` | Returns routing.json and a LiteLLM config from eval results |
 | `modelfinder_estimate_cost` | Monthly token cost and cost per accepted result |
