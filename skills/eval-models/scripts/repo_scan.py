@@ -64,9 +64,12 @@ def walk(root: Path, stats: Dict[str, int],
     `wanted(path, rel)` selects the files the caller will read. Only those count towards MAX_FILES, so
     folders full of images, docs or data cannot use up the limit before the source folders are reached.
     MAX_VISITED bounds the walk itself on very large trees."""
-    count = visited = 0
+    count = 0
+    visited = 1  # the root itself
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        visited += 1 + len(dirnames)  # directories and links count too, so a tree of empty folders is bounded
+        # Each directory or link counts once, when its parent lists it, so a tree of empty folders is
+        # bounded and skipped folders (never entered) still count.
+        visited += len(dirnames)
         if visited > MAX_VISITED:
             stats["truncated"] = 1
             return
@@ -172,26 +175,57 @@ def _add(store: Dict[str, Dict[str, Any]], key: str, location: str, kind: Option
     return entry
 
 
-def _notebook_code_lines(text: str) -> Optional[List[str]]:
-    """The source lines of a notebook's code cells, in order, or None if the file is not a notebook
-    this can read. Outputs and markdown cells are left out: a model name printed by a cell is not a use
-    of it. `source` may be one string or a list of strings."""
+_NOTEBOOK_SEARCH_MISSES = 50
+
+
+def _locate(needles: List[str], physical: List[str], start: int) -> Optional[int]:
+    """Index of the first physical line at or after `start` that contains any of `needles`."""
+    for i in range(start, len(physical)):
+        if any(n in physical[i] for n in needles):
+            return i
+    return None
+
+
+def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
+    """(file line number, source line) for each line of a notebook's code cells, in order, or None if
+    the file is not a notebook this can read. Outputs and markdown cells are left out: a model name
+    printed by a cell is not a use of it. `source` may be one string or a list of strings.
+
+    The line number is where the source line sits in the .ipynb file, so `nb.ipynb:N` opens on it. A
+    line that cannot be found keeps the number of the last one that was."""
     try:
         cells = json.loads(text).get("cells")
     except (ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(cells, list):
         return None
-    lines: List[str] = []
+    physical = text.splitlines()
+    cursor = misses = 0
+    lines: List[Tuple[int, str]] = []
     for cell in cells:
         if not isinstance(cell, dict) or cell.get("cell_type") != "code":
             continue
         source = cell.get("source")
         if isinstance(source, list):
             source = "".join(part for part in source if isinstance(part, str))
-        if isinstance(source, str):
-            lines.extend(source.splitlines())
+        if not isinstance(source, str):
+            continue
+        for line in source.splitlines():
+            if line.strip() and misses < _NOTEBOOK_SEARCH_MISSES:
+                needles = [json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1]]
+                found = _locate(needles, physical, cursor)
+                if found is None:
+                    misses += 1
+                else:
+                    cursor = found
+            lines.append((cursor + 1, line))
     return lines
+
+
+def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
+    """Fallback for a .ipynb that cannot be parsed (merge conflict, cut-off save, old format): scan its
+    lines as they are, with JSON's escaped quotes undone, rather than leave the file out."""
+    return [(n, line.replace('\\"', '"')) for n, line in enumerate(text.splitlines(), 1)]
 
 
 def audit_models(root: Path) -> Dict[str, Any]:
@@ -207,11 +241,11 @@ def audit_models(root: Path) -> Dict[str, Any]:
         if text is None:
             continue
         scanned += 1
-        lines = text.splitlines()
+        lines: List[Tuple[int, str]] = list(enumerate(text.splitlines(), 1))
         if path.suffix.lower() == ".ipynb":
-            # Line numbers for a notebook count its code lines, since the file's own lines are JSON.
-            lines = _notebook_code_lines(text) or []
-        for lineno, line in enumerate(lines, 1):
+            code_lines = _notebook_code_lines(text)
+            lines = _raw_notebook_lines(text) if code_lines is None else code_lines
+        for lineno, line in lines:
             if len(line) > 5_000:
                 continue
             loc = f"{rel}:{lineno}"
@@ -243,7 +277,7 @@ def audit_models(root: Path) -> Dict[str, Any]:
                         if isinstance(name, str) and JS_PACKAGES_RE.match(name):
                             _add(sdks, name, f"{rel}:1", kind="dependency")
             else:
-                for lineno, line in enumerate(lines, 1):
+                for lineno, line in lines:
                     for m in PY_PKG_RE.finditer(line):
                         _add(sdks, m.group(1).lower(), f"{rel}:{lineno}", kind="dependency")
 
