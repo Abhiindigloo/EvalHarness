@@ -206,7 +206,9 @@ def parse_iso_date(value: Any, where: str) -> datetime.date:
 
 def validate_lifecycle(raw: Any, where: str) -> Optional[Dict[str, str]]:
     """Retirement date of the model on this route, from the provider's official deprecations page:
-    {"retires_on": "YYYY-MM-DD", "source": <official URL>, "checked": "YYYY-MM-DD"}. null = not verified."""
+    {"retires_on": "YYYY-MM-DD", "source": <official URL>, "checked": "YYYY-MM-DD"}. null = not verified.
+    "retires_on": null (the key must be present) records that the page was checked on `checked` and announces
+    no retirement date for this route."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -214,14 +216,18 @@ def validate_lifecycle(raw: Any, where: str) -> Optional[Dict[str, str]]:
     unknown = sorted(set(raw) - {"retires_on", "source", "checked"})
     if unknown:
         raise ConfigError(f"{where}: unknown lifecycle field(s) {unknown}.")
-    retires = parse_iso_date(raw.get("retires_on"), f"{where}: lifecycle.retires_on")
+    if "retires_on" not in raw:
+        raise ConfigError(f"{where}: lifecycle needs 'retires_on': a YYYY-MM-DD date, or null if the official "
+                          "page was checked and announces no retirement date.")
+    retires = None if raw["retires_on"] is None else parse_iso_date(raw["retires_on"], f"{where}: lifecycle.retires_on")
     checked = parse_iso_date(raw.get("checked"), f"{where}: lifecycle.checked")
     source = raw.get("source")
     if not isinstance(source, str) or not source.strip():
         raise ConfigError(f"{where}: lifecycle needs 'source' (official deprecations URL) as a non-empty string. "
                           "Use lifecycle: null if not verified.")
     source = source.strip()[:500]
-    return {"retires_on": retires.isoformat(), "source": source, "checked": checked.isoformat()}
+    return {"retires_on": retires.isoformat() if retires else None, "source": source,
+            "checked": checked.isoformat()}
 
 
 def validate_candidate(raw: Any, index: int) -> Candidate:
@@ -593,8 +599,21 @@ def _example_rate_bounds(ids: List[str], evidence: Dict[str, Any]) -> Tuple[Opti
 
 def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -> Dict[str, str]:
     """Days from `as_of` (default today, UTC) to the verified retirement date. Closer than the minimum, or
-    already past = fail; no verified date = unknown, never a pass."""
+    already past = fail; no verified lifecycle = unknown, never a pass. A verified lifecycle whose
+    `retires_on` is null (official page checked, no retirement announced) passes."""
     rule = RETIREMENT_RULE
+    # Rows can come from any results.json, not only from a validated config: without its source and the date
+    # it was checked, a lifecycle is not verified, whether it names a date or says none was announced.
+    source = lifecycle.get("source") if isinstance(lifecycle, dict) else None
+    try:
+        checked = datetime.date.fromisoformat(lifecycle["checked"]) if isinstance(lifecycle, dict) else None
+    except (TypeError, KeyError, ValueError):
+        checked = None
+    if not (isinstance(source, str) and source.strip() and checked):
+        return {"rule": rule, "outcome": "unknown",
+                "detail": "no verified lifecycle (needs retires_on, source and checked from the provider's deprecations page)"}
+    if "retires_on" in lifecycle and lifecycle["retires_on"] is None:
+        return {"rule": rule, "outcome": "pass", "detail": f"no retirement announced (official page checked {checked})"}
     try:
         retires = datetime.date.fromisoformat(lifecycle["retires_on"])
     except (TypeError, KeyError, ValueError):

@@ -11,7 +11,7 @@ Step 1 of 1.4.0: results schema v2.
 
 Step 2b of 1.4.0: model retirement as an eligibility rule.
 
-- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically.
+- **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically. `"retires_on": null` records that the page was checked and announces no retirement date; it passes the retirement rule, while `lifecycle: null` (not verified) stays `unknown`.
 - **`min_days_before_retirement` rule** (optional `as_of`): a model retiring sooner, or already retired, is `ineligible`; no verified date is `unknown`, never eligible. Ranking, recommendation and routing pick it up through the shared evaluator.
 - **Saved verdicts don't drift**: without `as_of`, `eval_models.py` judges the rule on the run's date and stores that date with the rules, so re-ranking an old results.json gives the same verdict. `summary.md` lists the rule in its Eligibility line.
 
@@ -33,7 +33,6 @@ Eligibility fixes from review.
 - **Latency limits count errors**: errored attempts (timeouts included) have no latency, so each row stores `latency_bounds_ms` (those attempts as 0 ms and as unbounded); a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between, instead of passing on the successful attempts alone.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
 - **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.
-- **migrate-model**: a replacement whose only open reason is a missing retirement date (none announced) is reported as "passes quality, no announced retirement" and can be recommended and routed to.
 
 New skill: migrate-model.
 
