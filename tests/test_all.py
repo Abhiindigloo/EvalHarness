@@ -450,6 +450,14 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(core.ConfigError):
             evalmod.parse_config({"settings": {"max_output_tokens": 10}, "candidates": [cand],
                                   "examples": [dict(ex, tags=["Bad Tag"])]})
+        # A tag rule must name a tag some example carries; untagged only counts when an example has no tags.
+        base = {"settings": {"max_output_tokens": 10}, "candidates": [cand]}
+        both = [dict(ex, tags=["a"]), dict(ex, id="f")]
+        for tag in ("a", "untagged"):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
+        for examples, tag in ((both, "typo"), ([dict(ex, tags=["a"])], "untagged")):
+            with self.assertRaises(core.ConfigError, msg=tag):
+                evalmod.parse_config(dict(base, examples=examples, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
 
     def test_schema_versions(self):
         self.assertEqual(core.results_schema_version({"schema": "model-finder-eval/1"}), 1)
@@ -567,7 +575,7 @@ class EligibilityTest(unittest.TestCase):
         ev = core.example_evidence([rec], "m", [{"id": "a", "tags": [], "fingerprint": "f"}], 2)
         self.assertEqual((ev["scheduled_attempts"], ev["completed_attempts"]), (2, 1))
         row = self.row(passed=1, calls=1, pass_rate=1.0, meets_threshold=True, evidence=ev)
-        return {"schema": "model-finder-eval/1", "schema_version": 2, "repeats": 2, "pass_threshold": 1.0,
+        return {"schema": "model-finder-eval/2", "schema_version": 2, "repeats": 2, "pass_threshold": 1.0,
                 "examples": [{"id": "a", "tags": [], "fingerprint": "f"}], "summary": [row]}
 
     def test_ranking_and_evidence_report_agree_without_stored_verdicts(self):
@@ -648,7 +656,32 @@ class EligibilityTest(unittest.TestCase):
                                                "output_tokens": 1}])
         complete = core.apply_eligibility(with_records, core.validate_eligibility({"require": ["complete"]}))["m"]
         self.assertEqual(complete["status"], "unknown")
-        self.assertIn("configured repeats unknown", complete["reasons"][0]["detail"])
+        reasons = {r["rule"]: r for r in complete["reasons"]}
+        self.assertIn("configured repeats unknown", reasons["require.complete"]["detail"])
+        self.assertEqual(reasons["min_pass_rate"]["outcome"], "pass")  # the run's pass_threshold stays a floor
+
+    def test_rules_without_a_pass_rate_keep_the_threshold_floor(self):
+        rules = core.validate_eligibility({"max_p95_ms": 2000}, pass_threshold=0.9)
+        self.assertEqual(rules, {"min_pass_rate": 0.9, "max_p95_ms": 2000.0})
+        self.assertEqual(core.validate_eligibility({"require": []}, pass_threshold=0.9), {"min_pass_rate": 0.9, "require": []})
+        own = {"min_example_pass_rate": 0.8, "max_p95_ms": 2000}
+        self.assertNotIn("min_pass_rate", core.validate_eligibility(own, pass_threshold=0.9))
+        failing = self.row(passed=0, pass_rate=0.0)
+        v = core.evaluate_eligibility(failing, rules, self.evidence({"a": "fail", "b": "fail", "c": "fail"},
+                                                                    {"a": 2, "b": 2, "c": 2}), self.EXAMPLES)
+        self.assertEqual(v["status"], "ineligible")
+        # Re-ranking a results file with rules that omit a pass rate keeps the file's pass_threshold.
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8,
+                   "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 4, "p95_latency_ms": 10.0,
+                                "median_latency_ms": 5.0}]}
+        self.assertEqual(core.apply_eligibility(results, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+
+    def test_errored_attempts_make_latency_unknown(self):
+        ev = self.evidence({"a": "pass", "b": "pass", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
+        ev["errored_attempts"] = 1  # e.g. a 60 s timeout, which has no latency
+        v = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1), evidence=ev)
+        self.assertEqual(v["status"], "unknown")
+        self.assertIn("errored attempts", v["reasons"][0]["detail"])
 
 
 class RankingTest(unittest.TestCase):

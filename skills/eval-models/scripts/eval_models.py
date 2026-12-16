@@ -93,8 +93,13 @@ def parse_config(raw: Any) -> Dict[str, Any]:
     if not isinstance(task, str) or len(task) > 2_000:
         raise core.ConfigError("'task' must be a short description string.")
     explicit = raw.get("eligibility") is not None
-    eligibility = (core.validate_eligibility(raw["eligibility"]) if explicit
+    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=threshold) if explicit
                    else core.default_eligibility(threshold))
+    known_tags = {t for ex in examples for t in ex["tags"]} | ({core.UNTAGGED} if any(not ex["tags"] for ex in examples) else set())
+    unused = sorted(set(eligibility.get("min_tag_pass_rate") or {}) - known_tags)
+    if unused:
+        raise core.ConfigError(f"eligibility.min_tag_pass_rate names tag(s) no example carries: {unused}. "
+                               f"Tags in this config: {sorted(known_tags) or 'none'}.")
     return {
         "task": task,
         "settings": core.validate_settings(raw.get("settings")),

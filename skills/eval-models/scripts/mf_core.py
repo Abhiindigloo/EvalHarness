@@ -458,9 +458,12 @@ REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
 
-def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]:
+def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None) -> Dict[str, Any]:
     """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
-    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
+    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected.
+
+    Rules that set no pass-rate rule keep the run's pass_threshold as `min_pass_rate`, so a latency or
+    require rule never makes a model that fails every check eligible."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError(f"{where} must be a non-empty object of rules.")
     allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of"}
@@ -498,9 +501,21 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
             raise ConfigError(f"{where}.require must list any of: {', '.join(REQUIRE_KINDS)}.")
         rules["require"] = sorted(set(req))
+    rules = with_pass_floor(rules, pass_threshold)
     if not any(key != "require" for key in rules) and not rules.get("require"):
         raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
     return rules
+
+
+QUALITY_RULES = ("min_pass_rate", "min_example_pass_rate", "min_tag_pass_rate")
+
+
+def with_pass_floor(rules: Dict[str, Any], pass_threshold: Any) -> Dict[str, Any]:
+    """Add the run's pass_threshold as min_pass_rate when the rules set no pass-rate rule of their own."""
+    numeric = isinstance(pass_threshold, (int, float)) and not isinstance(pass_threshold, bool)
+    if not numeric or any(key in rules for key in QUALITY_RULES):
+        return rules
+    return {"min_pass_rate": float(pass_threshold), **rules}
 
 
 def default_eligibility(pass_threshold: Any) -> Dict[str, Any]:
@@ -601,10 +616,14 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
             continue
         value = row.get(field)
         unfinished = (evidence or {}).get("incomplete_attempts") or 0
-        if value is None or missing.get("latency") or unfinished:
+        errored = (evidence or {}).get("errored_attempts") or row.get("errors") or 0
+        if value is None or missing.get("latency") or unfinished or errored:
             # A percentile can move either way when more attempts arrive, so no verdict until all are in.
+            # Errored attempts (timeouts included) have no latency, so the percentile of the rest may be too low.
             gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
-                   else f"{unfinished} scheduled attempts not completed" if unfinished else "no latency measured")
+                   else f"{unfinished} scheduled attempts not completed" if unfinished
+                   else f"{errored} errored attempts (such as timeouts) have no latency, so the percentile may be too low"
+                   if errored else "no latency measured")
             reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
         else:
             ok = value <= rules[key]
@@ -643,10 +662,11 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
 def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
     None when the file has none of these: verdicts then come from each row's recorded meets_threshold."""
+    threshold = results.get("pass_threshold")
     if rules is not None:
-        return validate_eligibility(rules)
+        return validate_eligibility(rules, pass_threshold=threshold)
     if results.get("eligibility_rules"):
-        return validate_eligibility(results["eligibility_rules"])
+        return validate_eligibility(results["eligibility_rules"], "eligibility_rules", pass_threshold=threshold)
     if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
         return default_eligibility(results["pass_threshold"])
     return None
