@@ -237,7 +237,18 @@ class EndToEndTest(unittest.TestCase):
             for name in ("results.json", "summary.md"):
                 self.assertNotIn(SECRET, (out / name).read_text())
             summary_md = (out / "summary.md").read_text()
-            self.assertIn("Cheapest candidate meeting the threshold", summary_md)
+            self.assertIn("Cheapest eligible candidate", summary_md)
+            # Default eligibility = the classic pass_threshold, so verdicts match meets_threshold.
+            self.assertEqual(results["eligibility_rules"], {"min_pass_rate": 0.5})
+            self.assertTrue(all((r["eligibility"]["status"] == "eligible") == r["meets_threshold"]
+                                for r in results["summary"]))
+            # Stricter rules re-applied to the same results: per-tag rule drops 'cheap', require cost makes
+            # 'claude' unknown (not eligible), and routing follows the same verdicts.
+            strict = {"min_pass_rate": 0.5, "min_tag_pass_rate": {"extraction": 0.9}, "require": ["cost"]}
+            verdicts = core.apply_eligibility(results, core.validate_eligibility(strict))
+            self.assertEqual({k: v["status"] for k, v in verdicts.items()},
+                             {"strong": "eligible", "cheap": "ineligible", "claude": "unknown", "gem": "eligible"})
+            self.assertEqual(routemod.build_routing(results, eligibility=strict)[0]["chain"][0]["id"], "gem")
 
             # Results schema v2: example list with tags and fingerprints, per-example evidence per model.
             self.assertEqual((results["schema"], results["schema_version"], results["repeats"]),
@@ -255,6 +266,30 @@ class EndToEndTest(unittest.TestCase):
             self.assertIn("## Coverage and evidence", summary_md)
             self.assertIn("2 unique examples, 1 configured repeat, 2 completed attempts", summary_md)
             self.assertIn("| extraction | 2 |", summary_md)
+
+            # Evidence report on a real v2 run: per-tag figures, gaps and verdicts match the stored rows.
+            report = core.evidence_report(results)
+            self.assertEqual((report["schema_version"], report["unique_examples"], report["configured_repeats"]), (2, 2, 1))
+            self.assertEqual(report["tags"], ["easy", "extraction"])
+            self.assertEqual(report["fingerprints"], "2 of 2 examples")
+            self.assertFalse(any("smoke test" in n for n in report["notes"]))  # counts shown, no size cutoff
+            by_id = {c["id"]: c for c in report["candidates"]}
+            self.assertEqual(by_id["cheap"]["by_tag"]["extraction"]["example_pass_rate"], 0.5)
+            self.assertEqual(by_id["claude"]["evidence_gaps"], "missing cost on 2 attempts")
+            self.assertEqual({k: v["eligibility"]["status"] for k, v in by_id.items()},
+                             {r["id"]: r["eligibility"]["status"] for r in results["summary"]})
+            self.assertEqual(core.evidence_report(results, {"require": ["cost"]}, ["claude"])["candidates"][0]
+                             ["eligibility"]["status"], "unknown")
+            with self.assertRaises(core.ConfigError):
+                core.evidence_report(results, None, ["missing-id"])
+            # All-untagged run: the "untagged" group survives in the report (and its markdown).
+            plain = dict(results, examples=[dict(e, tags=[]) for e in results["examples"]],
+                         summary=[dict(r, evidence=core.example_evidence(results["records"], r["id"],
+                                                                         [{"id": "easy", "tags": []}, {"id": "hard", "tags": []}], 1))
+                                  for r in results["summary"]])
+            plain_report = core.evidence_report(plain)
+            self.assertEqual((plain_report["tags"], plain_report["untagged_examples"]), ([], 2))
+            self.assertEqual(plain_report["candidates"][0]["by_tag"]["untagged"]["unique_examples"], 2)
 
             # Version 1 files still load: routing from a v1-labelled copy gives the same chain.
             v1 = dict(results, schema="model-finder-eval/1")
@@ -332,6 +367,17 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(core.example_fingerprint("café", checks, []),
                          core.example_fingerprint("café", checks, []))
 
+    def test_describe_evidence(self):
+        ev = {"unique_examples": 3, "configured_repeats": None, "completed_attempts": 4, "incomplete_attempts": None,
+              "errored_attempts": 1, "statuses": {"pass": 1, "fail": 1, "mixed": 1, "no_data": 0},
+              "missing_measurements": {"cost": 2, "usage": 0, "latency": 1}}
+        text = core.describe_evidence(ev)
+        self.assertEqual(text["summary"], "3 unique examples, configured repeats unknown, 4 completed attempts. "
+                                          "Examples: 1 pass, 1 mixed, 1 fail, 0 no data")
+        self.assertEqual(text["gaps"], "1 errored attempt (counted as failures); missing cost on 2 attempts, "
+                                       "latency on 1 attempt")
+        self.assertEqual(core.describe_evidence(None)["gaps"], "")
+
     def test_example_status(self):
         self.assertEqual([core.example_status(o) for o in ([True, True], [False], [True, False], [])],
                          ["pass", "fail", "mixed", "no_data"])
@@ -382,6 +428,105 @@ class EvidenceTest(unittest.TestCase):
         for bad in ({"schema": "model-finder-eval/3"}, {}, [], None):
             with self.assertRaises(core.ConfigError):
                 core.results_schema_version(bad)
+
+
+class EligibilityTest(unittest.TestCase):
+    """One evaluator for ranking, routing and CI: known failure -> ineligible, missing evidence -> unknown."""
+
+    EXAMPLES = [{"id": "a", "tags": ["x"]}, {"id": "b", "tags": ["x"]}, {"id": "c", "tags": []}]
+
+    def evidence(self, per_example, attempts, repeats=2, incomplete=0, missing=None):
+        return {"per_example": per_example, "attempts_per_example": attempts, "configured_repeats": repeats,
+                "scheduled_attempts": 3 * repeats, "incomplete_attempts": incomplete,
+                "statuses": {s: list(per_example.values()).count(s) for s in core.EXAMPLE_STATUSES},
+                "missing_measurements": missing or {"cost": 0, "usage": 0, "latency": 0}}
+
+    def row(self, **kw):
+        base = {"id": "m", "passed": 6, "calls": 6, "pass_rate": 1.0, "cost_known": True,
+                "median_latency_ms": 100.0, "p95_latency_ms": 300.0}
+        return {**base, **kw}
+
+    def verdict(self, rules, row=None, evidence=None):
+        ev = evidence or self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 2})
+        return core.evaluate_eligibility(row or self.row(), core.validate_eligibility(rules), ev, self.EXAMPLES)
+
+    def test_rules_validated(self):
+        self.assertEqual(core.validate_eligibility({"require": ["latency", "cost", "cost"], "min_pass_rate": 1}),
+                         {"min_pass_rate": 1.0, "require": ["cost", "latency"]})
+        for bad in ({}, {"min_pass_rate": 1.5}, {"max_p95_ms": 0}, {"require": ["speed"]}, {"typo": 1},
+                    {"min_tag_pass_rate": {"Bad Tag": 0.9}}, {"min_tag_pass_rate": {}}, [], None):
+            with self.assertRaises(core.ConfigError, msg=repr(bad)):
+                core.validate_eligibility(bad)
+        self.assertEqual(core.validate_eligibility({"min_tag_pass_rate": {"untagged": 0.5}})["min_tag_pass_rate"],
+                         {"untagged": 0.5})
+
+    def test_eligible_ineligible_and_reasons(self):
+        ok = self.verdict({"min_pass_rate": 0.9, "max_p95_ms": 500, "require": ["cost", "latency"]})
+        self.assertEqual(ok["status"], "eligible")
+        self.assertEqual([r["outcome"] for r in ok["reasons"]], ["pass"] * 4)
+        slow = self.verdict({"min_pass_rate": 0.9, "max_p95_ms": 200})
+        self.assertEqual(slow["status"], "ineligible")
+        self.assertIn("p95 latency 300 ms, limit 200 ms", slow["reasons"][1]["detail"])
+
+    def test_known_failure_beats_missing_evidence(self):
+        v = self.verdict({"min_pass_rate": 0.9, "require": ["cost"]}, row=self.row(pass_rate=0.5, passed=3, cost_known=False))
+        self.assertEqual(v["status"], "ineligible")
+        self.assertEqual({r["outcome"] for r in v["reasons"]}, {"fail", "unknown"})
+
+    def test_missing_evidence_is_unknown_never_eligible(self):
+        self.assertEqual(self.verdict({"require": ["cost"]}, row=self.row(cost_known=False))["status"], "unknown")
+        self.assertEqual(self.verdict({"max_p95_ms": 500}, row=self.row(p95_latency_ms=None))["status"], "unknown")
+        gaps = self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 2},
+                             missing={"cost": 0, "usage": 1, "latency": 1})
+        self.assertEqual(self.verdict({"max_p95_ms": 500}, evidence=gaps)["status"], "unknown")
+        self.assertEqual(self.verdict({"require": ["usage"]}, evidence=gaps)["status"], "unknown")
+        self.assertEqual(self.verdict({"min_tag_pass_rate": {"absent": 0.5}})["status"], "unknown")
+        no_ev = core.evaluate_eligibility(self.row(), {"min_example_pass_rate": 0.5}, None, self.EXAMPLES)
+        self.assertEqual(no_ev["status"], "unknown")
+
+    def test_incomplete_attempts_bound_the_rates(self):
+        # 'c' has 1 of 2 repeats done and passed: it may still fail, so 2/3 sure, up to 3/3.
+        ev = self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 1}, incomplete=1)
+        self.assertEqual(self.verdict({"min_example_pass_rate": 0.6}, evidence=ev)["status"], "eligible")
+        self.assertEqual(self.verdict({"min_example_pass_rate": 0.9}, evidence=ev)["status"], "unknown")
+        ev_fail = self.evidence({"a": "fail", "b": "fail", "c": "no_data"}, {"a": 2, "b": 2, "c": 0}, incomplete=2)
+        self.assertEqual(self.verdict({"min_example_pass_rate": 0.5}, evidence=ev_fail)["status"], "ineligible")
+        # Attempt rate: 5 passed of 6 scheduled, 1 not completed -> between 5/6 and 6/6.
+        row = self.row(passed=5, calls=5, pass_rate=1.0)
+        self.assertEqual(self.verdict({"min_pass_rate": 0.9}, row=row, evidence=ev)["status"], "unknown")
+        self.assertEqual(self.verdict({"min_pass_rate": 0.8}, row=row, evidence=ev)["status"], "eligible")
+        self.assertEqual(self.verdict({"require": ["complete"]}, evidence=ev)["status"], "unknown")
+        # Latency limits wait for every scheduled attempt: a 10 ms p95 from 1 of 2 repeats proves nothing yet.
+        self.assertEqual(self.verdict({"max_p95_ms": 500}, row=self.row(p95_latency_ms=10.0), evidence=ev)["status"],
+                         "unknown")
+
+    def test_all_errored_attempts_do_not_satisfy_usage(self):
+        ev = dict(self.evidence({"a": "fail", "b": "fail", "c": "fail"}, {"a": 2, "b": 2, "c": 2}),
+                  completed_attempts=6, errored_attempts=6)
+        self.assertEqual(self.verdict({"require": ["usage"]}, evidence=ev)["status"], "unknown")
+        ok = dict(self.evidence({"a": "pass", "b": "pass", "c": "pass"}, {"a": 2, "b": 2, "c": 2}),
+                  completed_attempts=6, errored_attempts=0)
+        self.assertEqual(self.verdict({"require": ["usage"]}, evidence=ok)["status"], "eligible")
+
+    def test_tag_rules_use_example_pass_rate(self):
+        ev = self.evidence({"a": "pass", "b": "mixed", "c": "pass"}, {"a": 2, "b": 2, "c": 2})
+        self.assertEqual(self.verdict({"min_tag_pass_rate": {"x": 0.5}}, evidence=ev)["status"], "eligible")
+        self.assertEqual(self.verdict({"min_tag_pass_rate": {"x": 0.6}}, evidence=ev)["status"], "ineligible")
+        self.assertEqual(self.verdict({"min_tag_pass_rate": {"untagged": 1.0}}, evidence=ev)["status"], "eligible")
+
+    def test_v1_results_without_records(self):
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8,
+                   "summary": [{"id": "m", "pass_rate": 0.9, "passed": 9, "meets_threshold": True, "cost_known": True}]}
+        self.assertEqual(core.apply_eligibility(results)["m"]["status"], "eligible")
+        tagged = core.apply_eligibility(results, core.validate_eligibility({"min_example_pass_rate": 0.5}))
+        self.assertEqual(tagged["m"]["status"], "unknown")
+        # v1 records without configured repeats: completeness cannot be established, so "complete" is unknown.
+        with_records = dict(results, records=[{"candidate": "m", "example": "e1", "passed": True, "error": None,
+                                               "cost_usd": 0.1, "latency_ms": 5.0, "uncached_input_tokens": 1,
+                                               "output_tokens": 1}])
+        complete = core.apply_eligibility(with_records, core.validate_eligibility({"require": ["complete"]}))["m"]
+        self.assertEqual(complete["status"], "unknown")
+        self.assertIn("configured repeats unknown", complete["reasons"][0]["detail"])
 
 
 class RankingTest(unittest.TestCase):
