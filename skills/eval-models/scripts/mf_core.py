@@ -161,10 +161,16 @@ def validate_base_url(url: str) -> str:
     base = url.rstrip("/")
     # Every provider adapter appends its own version path (/v1/..., /v1beta/...), so a base URL written
     # in the common ".../v1" form would call ".../v1/v1/..." and return 404 on every request.
-    for suffix in ("/v1beta", "/v1"):
-        if base.lower().endswith(suffix):
-            base = base[: -len(suffix)]
-            break
+    # Repeated until none is left, so validating an already-stored base_url again (routing re-reads the
+    # one saved in results.json) can never give a different endpoint from the one that was evaluated.
+    stripped = True
+    while stripped:
+        stripped = False
+        for suffix in ("/v1beta", "/v1"):
+            if base.lower().endswith(suffix):
+                base = base[: -len(suffix)].rstrip("/")
+                stripped = True
+                break
     if not urllib.parse.urlsplit(base).hostname:
         raise ConfigError(f"base_url has no host: {url!r}")
     return base
@@ -514,7 +520,16 @@ def _read_key(candidate: Candidate) -> Optional[str]:
 
 def _scrub(text: str, secret: Optional[str]) -> str:
     # Redact first: truncating first could cut the secret in two and leave its first part in the message.
-    return (text.replace(secret, "[redacted]") if secret else text)[:500]
+    if not secret:
+        return text[:500]
+    text = text.replace(secret, "[redacted]")
+    # The text may itself be cut short (only the first part of an error body is read), ending in the
+    # first part of the key. Mask the longest such ending of 6+ characters.
+    for size in range(min(len(secret) - 1, len(text)), 5, -1):
+        if text.endswith(secret[:size]):
+            text = text[: -size] + "[redacted]"
+            break
+    return text[:500]
 
 
 def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: float,
@@ -535,7 +550,13 @@ def _post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout:
             elapsed = time.perf_counter() - attempt_started
             if len(payload) > MAX_RESPONSE_BYTES:
                 raise ModelCallError("Response exceeded the 10 MiB limit.")
-            parsed = json.loads(payload.decode("utf-8"))
+            text = payload.decode("utf-8")
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                raise
+            except (ValueError, RecursionError):  # e.g. a number too long to convert, or nesting too deep
+                raise ModelCallError("Provider returned JSON that could not be read.") from None
             if not isinstance(parsed, dict):
                 raise ModelCallError("Provider returned JSON that is not an object.")
             return parsed, retries, elapsed
