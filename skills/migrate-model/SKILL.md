@@ -37,7 +37,7 @@ Turn "my model is going away" into a tested replacement. This skill strings the 
    "eligibility": {"min_pass_rate": 0.9, "min_days_before_retirement": 90}
    ```
 
-   Agree the window with the user (90 days is a common starting point, not a rule). The retiring model itself comes out `ineligible` once it is inside the window, and so does any replacement that retires soon after. Leave `as_of` out of the eval config: the run records its own date with the rules, so saved verdicts stay the same when the results are re-read later.
+   Agree the window with the user (90 days is a common starting point, not a rule). The retiring model itself comes out `ineligible` once it is inside the window, and so does any replacement that retires soon after. Leave `as_of` out of the eval config: the run judges the rule on its own date and records it as `judged_on`. Ranking or routing the saved results later judges the rule again on that day's date, so a model that has since retired or come inside the window is dropped. Set `as_of` only to fix the date on purpose, as in step 9.
 
 6. **Include the retiring model only on its own route.** Keep it in the run as the baseline while it still answers, but only if the eval can reach that exact route: the eval script calls Anthropic, OpenAI and Gemini directly, and anything else (Bedrock, Vertex AI, Azure, other gateways) only through an OpenAI-compatible endpoint the user already uses. Never substitute the same model on a different route as if it were the baseline; if that is the only option, add it as a separate, clearly named candidate. If the original route can't be reached or the model has stopped working, leave it out, say that the baseline is unavailable, and judge the replacements on the absolute rules only.
 
@@ -65,7 +65,7 @@ If the host cannot execute code or reach the network, give the user the finished
 ## Guarantees and limits
 
 - Model Finder never looks up retirement dates, never bundles them, and runs no alert service. `lifecycle` holds only what an official page shows, always with `source` and `checked`: a retirement date, or `"retires_on": null` when the page was checked and announces none (this passes the rule). Anything else stays a planning note.
-- An unverified lifecycle (`lifecycle: null`, or one without `source` and `checked`) is `unknown`, never a pass. The retirement rule uses whole days from the run's date, or from the `as_of` you set for the switch.
+- An unverified lifecycle (`lifecycle: null`, or one without `source` and `checked`) is `unknown`, never a pass. The retirement rule uses whole days from the date it is judged on (the run's date at eval time, today's date when saved results are re-read), or from the `as_of` you set for the switch.
 - The audit is a starting point: it recognises quoted model ID literals, pages its results, caps locations per ID and skips secret-like files, so confirm the full list with the user and a direct search.
 - The MCP tools named here never call providers, read keys or write files. Only `eval_models.py` calls providers, and only when the user runs it, with keys read from environment variables.
 - The skill only advises: no code edits, no default-model changes, no deployment.

@@ -138,10 +138,12 @@ def _totals(findings: Dict[str, Dict[str, int]]) -> Dict[str, int]:
 
 
 def stamp_retirement_date(rules: Dict[str, Any], started: str) -> Dict[str, Any]:
-    """A retirement rule without `as_of` is judged on the run's own date and stored with it, so re-ranking a
-    saved results.json later gives the same verdict instead of drifting as days pass."""
+    """A retirement rule without `as_of` is judged on the run's own date, stored as `judged_on` so the file
+    says which date its verdicts used. It is kept apart from `as_of` (the user's fixed date): ranking or
+    routing the file later judges the rule again on that day's date, so a model that has since retired or
+    come inside the minimum is not kept."""
     if core.RETIREMENT_RULE in rules and "as_of" not in rules:
-        return {**rules, "as_of": started[:10]}
+        return {**rules, "judged_on": started[:10]}
     return rules
 
 
@@ -230,7 +232,8 @@ def describe_rules(rules: Dict[str, Any]) -> str:
     if "max_median_ms" in rules:
         parts.append(f"median latency ≤ {rules['max_median_ms']:,.0f} ms")
     if core.RETIREMENT_RULE in rules:
-        when = f" (as of {rules['as_of']})" if rules.get("as_of") else ""
+        day = rules.get("as_of") or rules.get("judged_on")
+        when = f" (as of {day})" if day else ""
         parts.append(f"at least {rules[core.RETIREMENT_RULE]} days before retirement{when}")
     if rules.get("require"):
         parts.append("requires " + ", ".join(rules["require"]))
