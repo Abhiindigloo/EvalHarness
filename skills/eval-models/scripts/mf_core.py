@@ -561,24 +561,20 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     already past = fail; no verified lifecycle = unknown, never a pass. A verified lifecycle whose
     `retires_on` is null (official page checked, no retirement announced) passes."""
     rule = RETIREMENT_RULE
-    if isinstance(lifecycle, dict) and "retires_on" in lifecycle and lifecycle["retires_on"] is None:
-        # Rows of a supplied results.json are not validated, so the evidence is checked here too:
-        # "none announced" counts only with the page it came from and the date it was checked.
-        source, checked = lifecycle.get("source"), lifecycle.get("checked")
-        try:
-            verified = isinstance(source, str) and bool(source.strip()) and bool(datetime.date.fromisoformat(checked))
-        except (TypeError, ValueError):
-            verified = False
-        if not verified:
-            return {"rule": rule, "outcome": "unknown",
-                    "detail": "lifecycle says no retirement is announced but lacks source or checked date"}
-        return {"rule": rule, "outcome": "pass",
-                "detail": f"no retirement announced (official page checked {checked})"}
+    # Rows of a supplied results.json are not validated when read, so the lifecycle is validated here:
+    # a date or "none announced" counts only with the page it came from and the date it was checked.
     try:
-        retires = datetime.date.fromisoformat(lifecycle["retires_on"])
-    except (TypeError, KeyError, ValueError):
+        verified = validate_lifecycle(lifecycle, "lifecycle")
+    except ConfigError:
+        return {"rule": rule, "outcome": "unknown",
+                "detail": "lifecycle is incomplete or malformed (needs retires_on, source and checked date)"}
+    if verified is None:
         return {"rule": rule, "outcome": "unknown",
                 "detail": "no verified retirement date (add lifecycle from the provider's deprecations page)"}
+    if verified["retires_on"] is None:
+        return {"rule": rule, "outcome": "pass",
+                "detail": f"no retirement announced (official page checked {verified['checked']})"}
+    retires = datetime.date.fromisoformat(verified["retires_on"])
     today = datetime.date.fromisoformat(as_of) if as_of else datetime.datetime.now(datetime.timezone.utc).date()
     days = (retires - today).days
     need = f"needs at least {minimum_days} days"
