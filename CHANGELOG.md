@@ -39,6 +39,7 @@ Eligibility fixes from review.
 
 README.
 
+- **Demo and beginner docs**: a one-minute demo video (`assets/demo/`, GIF in the README, MP4 linked) recorded from one real session; [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for first-time users (install, first questions, the paid step, terms, troubleshooting); [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) with the real output of every step from audit to router. All run against local mock models with synthetic prices; `docs/scripts/` re-creates them.
 - **See it**: four gallery images (rank, audit, evaluate, route) rendered from Model Finder 1.4.0's own tool output on synthetic results, in `assets/gallery/`.
 - **What's new in 1.4.0** section, a Migrate step in the flow diagram, an `eligibility` example in Quick start, and the tool count corrected to eleven.
 
