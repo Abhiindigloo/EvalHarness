@@ -628,9 +628,13 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         low, high = _example_rate_bounds([ex["id"] for ex in examples], evidence) if evidence else (None, None)
         reasons.append(_rate_check("min_example_pass_rate", rules["min_example_pass_rate"], low, high,
                                    "example pass rate"))
+    tags_known = all(ex.get("tags_known", True) for ex in examples)
     for tag, minimum in (rules.get("min_tag_pass_rate") or {}).items():
         ids = [ex["id"] for ex in examples if tag in (ex.get("tags") or [UNTAGGED])]
         rule = f"min_tag_pass_rate.{tag}"
+        if not tags_known:
+            reasons.append({"rule": rule, "outcome": "unknown", "detail": "these results do not record example tags (version 1)"})
+            continue
         if not ids:
             reasons.append({"rule": rule, "outcome": "unknown", "detail": f"no examples tagged {tag!r} in these results"})
             continue
@@ -745,7 +749,8 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Examples of a results object as [{"id", "tags", "fingerprint"}].
 
     Version 1 files have no example list: ids come from the records in first-seen order, tags are
-    empty and fingerprints are None (compatibility with other runs is unknown)."""
+    empty and fingerprints are None (compatibility with other runs is unknown). Their examples carry
+    `tags_known: False`, because an empty list there means "not recorded", not "untagged"."""
     if results_schema_version(results) >= 2 and isinstance(results.get("examples"), list):
         return [{"id": ex.get("id"), "tags": list(ex.get("tags") or []), "fingerprint": ex.get("fingerprint")}
                 for ex in results["examples"] if isinstance(ex, dict)]
@@ -753,7 +758,7 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     for rec in results.get("records") or []:
         if isinstance(rec, dict) and rec.get("example") not in seen:
             seen.append(rec.get("example"))
-    return [{"id": eid, "tags": [], "fingerprint": None} for eid in seen]
+    return [{"id": eid, "tags": [], "fingerprint": None, "tags_known": False} for eid in seen]
 
 
 def _plural(n: int, word: str) -> str:

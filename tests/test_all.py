@@ -297,8 +297,8 @@ class EndToEndTest(unittest.TestCase):
                 v1.pop(key)
             self.assertEqual(routemod.build_routing(v1)[0]["chain"], routemod.build_routing(results)[0]["chain"])
             self.assertEqual(core.results_examples(v1),
-                             [{"id": "easy", "tags": [], "fingerprint": None},
-                              {"id": "hard", "tags": [], "fingerprint": None}])
+                             [{"id": "easy", "tags": [], "fingerprint": None, "tags_known": False},
+                              {"id": "hard", "tags": [], "fingerprint": None, "tags_known": False}])
 
             guards = self.tmp / "guards.json"
             guards.write_text(json.dumps({"checks": [{"type": "json_keys", "keys": ["invoice", "total"]}]}))
@@ -603,6 +603,18 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(report["status"], "unknown")
         self.assertFalse(core.row_is_eligible(ranked))
 
+
+    def test_v1_tag_rules_are_unknown(self):
+        # Version 1 files record no tags: an empty list there is "not recorded", never "untagged".
+        rec = {"candidate": "m", "example": "e1", "passed": False, "error": None, "cost_usd": 0.1, "latency_ms": 5.0,
+               "uncached_input_tokens": 1, "output_tokens": 1}
+        v1 = {"schema": "model-finder-eval/1", "pass_threshold": 0.0, "pass_threshold_set": True, "records": [rec],
+              "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 1, "cost_known": True}]}
+        self.assertFalse(core.results_examples(v1)[0]["tags_known"])
+        verdict = core.apply_eligibility(v1, {"min_tag_pass_rate": {"untagged": 0.5}})["m"]
+        tag_reason = {r["rule"]: r for r in verdict["reasons"]}["min_tag_pass_rate.untagged"]
+        self.assertEqual(tag_reason["outcome"], "unknown")
+        self.assertIn("version 1", tag_reason["detail"])
 
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
