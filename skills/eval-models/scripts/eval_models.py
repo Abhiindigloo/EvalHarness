@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import statistics
 import sys
@@ -95,7 +94,7 @@ def parse_config(raw: Any) -> Dict[str, Any]:
     explicit = raw.get("eligibility") is not None
     # Explicit rules keep pass_threshold as a floor only when the config sets one: the 1.0 default is not a choice.
     floor = threshold if "pass_threshold" in raw else None
-    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor, require_quality=True) if explicit
+    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor, require_quality="config") if explicit
                    else core.default_eligibility(threshold))
     known_tags = {t for ex in examples for t in ex["tags"]} | ({core.UNTAGGED} if any(not ex["tags"] for ex in examples) else set())
     unused = sorted(set(eligibility.get("min_tag_pass_rate") or {}) - known_tags)
@@ -138,13 +137,6 @@ def _totals(findings: Dict[str, Dict[str, int]]) -> Dict[str, int]:
     return totals
 
 
-def _percentile(values: List[float], pct: float) -> Optional[float]:
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
-
-
 def stamp_retirement_date(rules: Dict[str, Any], started: str) -> Dict[str, Any]:
     """A retirement rule without `as_of` is judged on the run's own date and stored with it, so re-ranking a
     saved results.json later gives the same verdict instead of drifting as days pass."""
@@ -177,7 +169,7 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "pass_rate": rate,
             "meets_threshold": rate >= cfg["pass_threshold"],
             "median_latency_ms": statistics.median(latencies) if latencies else None,
-            "p95_latency_ms": _percentile(latencies, 0.95),
+            "p95_latency_ms": core.percentile(latencies, 0.95),
             "latency_bounds_ms": core.latency_bounds(latencies, errors),
             "total_cost_usd": total_cost,
             "cost_per_pass_usd": (total_cost / passed) if (total_cost is not None and passed) else None,

@@ -9,7 +9,7 @@ A JSON object. Unknown top-level fields are ignored.
 | `settings.timeout_s` | no | 1–600, default 60. |
 | `settings.temperature` | no | 0–2. Omit for models that reject it (some reasoning models do). |
 | `settings.system` | no | System prompt, up to 50,000 chars. |
-| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. Used as the eligibility rule when `eligibility` is not set; when `eligibility` sets no pass-rate rule of its own, an explicitly set `pass_threshold` is added to it as `min_pass_rate`. Eligibility with no pass-rate rule and no `pass_threshold` is rejected, so a model that fails every check is never eligible and the 1.0 default is never a hidden floor. |
+| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. Used as the eligibility rule when `eligibility` is not set; when `eligibility` sets no pass-rate rule of its own, an explicitly set `pass_threshold` is added to it as `min_pass_rate`. Eligibility with no pass-rate rule and no `pass_threshold` is rejected, so the pass-rate floor is always one you chose and the 1.0 default is never a hidden floor. |
 | `eligibility` | no | Rules a model must meet to be recommended or routed to; see [Eligibility](#eligibility). Default: `{"min_pass_rate": pass_threshold}`. |
 | `repeats` | no | 1–10, default 1. Use 3+ for noisy tasks. |
 | `candidates` | yes | 1–10 objects, below. |
@@ -90,7 +90,7 @@ Version 1 results files (`model-finder-eval/1`) still load in the ranking and ro
 
 ## Eligibility
 
-One evaluator decides which models qualify, for the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` / `make_routing.py`, and (later) the CI gate. Rules (all optional, at least one):
+One evaluator decides which models qualify, for the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` / `make_routing.py`, and (later) the CI gate. Rules (all optional, at least one; at least one pass-rate rule unless the config sets `pass_threshold`):
 
 | Rule | Meaning |
 |---|---|

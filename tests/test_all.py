@@ -67,7 +67,7 @@ class MockProvider(BaseHTTPRequestHandler):
         if self.path == "/v1/chat/completions":
             model = req["model"]
             prompt = req["messages"][-1]["content"]
-            if model == "redirect":
+            if model == "redirect" or (model == "partial" and "hard" in prompt):
                 self.send_response(302)
                 self.send_header("Location", "https://example.com/steal")
                 self.end_headers()
@@ -221,6 +221,8 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(rows["cheap"]["pass_rate"], 0.5)
             self.assertEqual(rows["strong"]["pass_rate"], 1.0)
             self.assertEqual(results["recommendation"]["cheapest_passing"], "cheap")
+            self.assertTrue(results["pass_threshold_set"])  # the config sets pass_threshold 0.5
+            self.assertIsNone(rows["cheap"]["latency_bounds_ms"])  # nothing errored, so no range is needed
             self.assertIn("claude", results["recommendation"]["passing_unknown_cost"])
             self.assertIsNone(rows["claude"]["total_cost_usd"])
             # Gemini thinking tokens are billed as output: (100*1 + 50*4)/1e6 per call.
@@ -353,6 +355,26 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(evalmod.stamp_retirement_date({"min_pass_rate": 0.5}, "2026-12-16T00:00:00Z"),
                              {"min_pass_rate": 0.5})
 
+    def test_errored_attempts_store_a_latency_range(self):
+        with MockServer() as srv:
+            cfg = json.loads(self._config(srv.url).read_text())
+            cfg["candidates"] = cfg["candidates"][:1] + [
+                {"id": "partial", "provider": "openai_compatible", "model": "partial", "base_url": srv.url,
+                 "api_key_env": "MF_TEST_KEY", "price_per_million": price(0.1, 0.4)}]
+            cfg["eligibility"] = {"min_pass_rate": 0.0, "max_p95_ms": 60000, "max_median_ms": 60000}
+            path = self.tmp / "partial.json"
+            path.write_text(json.dumps(cfg))
+            out = self.tmp / "partial"
+            self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
+            results = json.loads((out / "results.json").read_text())
+            row = {r["id"]: r for r in results["summary"]}["partial"]
+            self.assertEqual(row["errors"], 1)
+            ok = [r["latency_ms"] for r in results["records"] if r["candidate"] == "partial" and not r["error"]]
+            self.assertEqual(row["latency_bounds_ms"]["p95"], [ok[0], None])  # the error may have taken any time
+            self.assertEqual(row["p95_latency_ms"], core.percentile(ok, 0.95))
+            reasons = {r["rule"]: r["outcome"] for r in row["eligibility"]["reasons"]}
+            self.assertEqual((reasons["max_p95_ms"], reasons["max_median_ms"]), ("unknown", "unknown"))
+
     def test_retry_redirect_and_dry_run(self):
         with MockServer() as srv:
             settings = core.Settings(max_output_tokens=50, timeout_s=5)
@@ -456,7 +478,7 @@ class EvidenceTest(unittest.TestCase):
         for tag in ("a", "untagged"):
             evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
         # No pass-rate rule and no pass_threshold: rejected, neither floorless nor a hidden 100% floor.
-        with self.assertRaises(core.ConfigError):
+        with self.assertRaisesRegex(core.ConfigError, "set pass_threshold in the eval config"):
             evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
         with self.assertRaises(core.ConfigError):
             evalmod.parse_config(dict(base, examples=both, eligibility={"require": ["latency"]}))
@@ -709,7 +731,7 @@ class EligibilityTest(unittest.TestCase):
         with self.assertRaises(core.ConfigError):  # older file at the 1.0 default: no floor to keep
             core.apply_eligibility(dict(legacy, pass_threshold=1.0), {"max_p95_ms": 2000})
         unset = dict(results, pass_threshold=1.0, pass_threshold_set=False)
-        with self.assertRaises(core.ConfigError):
+        with self.assertRaisesRegex(core.ConfigError, "record no pass_threshold set by their config"):
             core.apply_eligibility(unset, {"max_p95_ms": 2000})
         self.assertEqual(core.apply_eligibility(unset, {"min_pass_rate": 0.0, "max_p95_ms": 2000})["m"]["status"], "eligible")
 
@@ -737,6 +759,18 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(maybe["status"], "unknown")
         self.assertIn("unbounded", maybe["reasons"][0]["detail"])
         self.assertIsNone(core.latency_bounds([100.0], 0))
+        # Median uses its own key: 5 successes at 50 ms plus 5 errors give [25, unbounded] (statistics.median).
+        med = core.latency_bounds([50.0] * 5, 5)
+        self.assertEqual(med["median"], [25.0, None])
+        five = self.evidence({"a": "pass", "b": "mixed", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
+        five["errored_attempts"] = 5
+        fast_row = self.row(errors=5, median_latency_ms=50.0, latency_bounds_ms=med)
+        self.assertEqual(self.verdict({"max_median_ms": 20}, row=fast_row, evidence=five)["status"], "ineligible")
+        self.assertEqual(self.verdict({"max_median_ms": 200}, row=fast_row, evidence=five)["status"], "unknown")
+        # A malformed range from a hand-edited results.json is "no range", never a crash.
+        for bad in ({"p95": [None, 1.0]}, {"p95": [1.0]}, {"p95": "x"}, [1, 2], {"p95": [5.0, 1.0]}, {"p95": [True, 2.0]}):
+            v = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, latency_bounds_ms=bad), evidence=ev)
+            self.assertEqual(v["status"], "unknown", bad)
 
 
 class RankingTest(unittest.TestCase):

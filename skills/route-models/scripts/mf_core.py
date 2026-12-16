@@ -460,7 +460,7 @@ ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
 
 def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None,
-                         require_quality: bool = False) -> Dict[str, Any]:
+                         require_quality: Any = False) -> Dict[str, Any]:
     """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
     "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected.
 
@@ -507,8 +507,10 @@ def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: A
     if not any(key != "require" for key in rules) and not rules.get("require"):
         raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
     if require_quality and not any(key in rules for key in QUALITY_RULES):
+        hint = ("set pass_threshold in the eval config" if require_quality == "config"
+                else "these results record no pass_threshold set by their config")
         raise ConfigError(f"{where} sets no pass-rate rule, so a model that fails every check could be eligible. "
-                          "Add min_pass_rate, min_example_pass_rate or min_tag_pass_rate, or set pass_threshold.")
+                          f"Add min_pass_rate, min_example_pass_rate or min_tag_pass_rate ({hint}).")
     return rules
 
 
@@ -517,7 +519,7 @@ LATENCY_FIELDS = {"max_p95_ms": ("p95_latency_ms", "p95"), "max_median_ms": ("me
 
 
 def percentile(values: List[float], pct: float) -> Optional[float]:
-    """Nearest-rank percentile (the eval script's p95)."""
+    """Nearest-rank percentile: the eval script's p95 and its latency bounds both use this one definition."""
     if not values:
         return None
     ordered = sorted(values)
@@ -607,6 +609,19 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({days} days from {today}), {need}"}
 
 
+def _latency_range(stored: Any, stat: str) -> Optional[Tuple[float, Optional[float]]]:
+    """A stored [low, high] latency range, or None when missing or malformed (results.json is user input).
+    low must be a number; high is a number or None (unbounded)."""
+    pair = stored.get(stat) if isinstance(stored, dict) else None
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        return None
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v >= 0
+    low, high = pair
+    if not num(low) or not (high is None or (num(high) and high >= low)):
+        return None
+    return float(low), (float(high) if high is not None else None)
+
+
 def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: Optional[Dict[str, Any]],
                          examples: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Apply validated rules to one candidate's summary row and evidence.
@@ -647,7 +662,7 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         value = row.get(field)
         unfinished = (evidence or {}).get("incomplete_attempts") or 0
         errored = (evidence or {}).get("errored_attempts") or row.get("errors") or 0
-        bounds = (row.get("latency_bounds_ms") or {}).get(stat) if errored else None
+        bounds = _latency_range(row.get("latency_bounds_ms"), stat) if errored else None
         if value is not None and not missing.get("latency") and not unfinished and errored and bounds:
             # Errored attempts (timeouts included) have no latency: judge the range they allow.
             low, high = bounds
