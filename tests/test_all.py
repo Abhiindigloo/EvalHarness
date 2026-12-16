@@ -457,6 +457,14 @@ class EvidenceTest(unittest.TestCase):
             evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
         implicit = evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
         self.assertEqual(implicit["eligibility"], {"max_p95_ms": 2000.0})  # the 1.0 default is not a floor
+        # Ranking and routing keep those stored rules as they are, even though results carry pass_threshold 1.0.
+        saved = {"schema": "model-finder-eval/1", "pass_threshold": 1.0, "eligibility_rules": {"max_p95_ms": 2000},
+                 "summary": [{"id": "m", "pass_rate": 0.99, "passed": 99, "calls": 100, "p95_latency_ms": 900.0,
+                              "median_latency_ms": 500.0}]}
+        ranked = core.with_eligibility(saved, None)
+        self.assertEqual(ranked["summary"][0]["eligibility"]["status"], "eligible")
+        self.assertEqual(ranked["eligibility_rules"], {"max_p95_ms": 2000.0})
+        self.assertEqual(core.evidence_report(saved)["candidates"][0]["eligibility"]["status"], "eligible")
         explicit = evalmod.parse_config(dict(base, examples=both, pass_threshold=0.8, eligibility={"max_p95_ms": 2000}))
         self.assertEqual(explicit["eligibility"], {"min_pass_rate": 0.8, "max_p95_ms": 2000.0})
         for examples, tag in ((both, "typo"), ([dict(ex, tags=["a"])], "untagged")):

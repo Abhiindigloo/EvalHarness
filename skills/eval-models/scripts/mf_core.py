@@ -721,7 +721,11 @@ def row_verdict(row: Dict[str, Any], rules: Optional[Dict[str, Any]], evidence: 
 
 def apply_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """Eligibility verdict per candidate id for a results object (v1 or v2); rules as in resolve_rules()."""
-    rules = resolve_rules(results, rules)
+    return verdicts_under(results, resolve_rules(results, rules))
+
+
+def verdicts_under(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Verdict per candidate id under rules that are already resolved (no floor or default is added)."""
     examples = results_examples(results)
     return {row["id"]: row_verdict(row, rules, results_evidence(results, row["id"]), examples)
             for row in results.get("summary") or [] if isinstance(row, dict) and "id" in row}
@@ -834,7 +838,7 @@ def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -
     rules = resolve_rules(results, rules)
     if rules is None:
         return results
-    verdicts = apply_eligibility(results, rules)
+    verdicts = verdicts_under(results, rules)  # resolved once: stored rules are not topped up again
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
             for r in results.get("summary") or []]
     return dict(results, summary=rows, eligibility_rules=rules)
