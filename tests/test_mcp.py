@@ -666,6 +666,12 @@ class RepoScanTest(unittest.TestCase):
         models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
         self.assertEqual(models["gpt-4o"]["locations"], ["conflict.ipynb:3"])
 
+    def test_unreadable_notebook_imports_are_found(self):
+        (self.repo / "cut.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": [\n  "from openai import OpenAI\\n",\n  "x = 1"\n')
+        sdks = {s["name"]: s for s in scan.audit_models(self.repo)["sdks"]}
+        self.assertIn("python import", sdks["openai"]["found_as"])
+
     def test_notebooks_are_read_as_code(self):
         cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
                 "outputs": [{"text": ['printed "grok-4" here\n']}]}
