@@ -52,8 +52,9 @@ Turn "my model is going away" into a tested replacement. This skill strings the 
    Lead with the cheapest eligible replacement, then the others, then the caveats (sample size, what the checks cannot judge, unknown costs or dates, references the audit may have missed).
 
 9. **Plan the switch, don't make it.** List the locations to change (from step 1, plus any the user named), and suggest moving hard-coded IDs into configuration so the next migration is one edit. For new routing, ask the planned switch date, then build the chain from the replacements only:
-   - re-apply the same rules with `as_of` set to the switch date (`make_routing.py --eligibility rules.json`, or the `eligibility` argument of `modelfinder_generate_routing`), so a replacement that retires soon after the switch is dropped;
-   - leave the retiring model out of the chain (`--chain` with the eligible replacements), even if it still passes today; keep its results in the report only.
+   - first re-rank with the same rules and `as_of` set to the switch date (`modelfinder_rank_eval_results` with `eligibility`), and note which replacements are still eligible on that date; one that retires soon after the switch drops out here;
+   - then build the chain only from those (`make_routing.py --eligibility rules.json --chain <ids>`, or `modelfinder_generate_routing` with `eligibility` and `chain`). An explicit chain is used as given and is not filtered by eligibility, so never list the retiring model, even if it still passes today, or a replacement that is not eligible on the switch date; keep their results in the report only;
+   - if no replacement is eligible on the switch date, say so and stop: no routing.
 
    Recommend re-running this eval before the retirement date and after any prompt change. Do not edit the user's code, change any default model, deploy anything or claim the migration is done.
 
