@@ -46,7 +46,7 @@ Turn "my model is going away" into a tested replacement. This skill strings the 
 8. **Report each candidate.** Use summary.md, `modelfinder_rank_eval_results` and `modelfinder_evidence_report`. Give every candidate one status with its reasons:
    - **eligible**: met every rule, including the retirement window;
    - **ineligible**: a known rule failed (quality, latency, or it retires inside the window);
-   - **unknown**: evidence is missing (no verified retirement date, incomplete attempts); never treat it as a pass;
+   - **unknown**: evidence is missing (retirement page not checked, incomplete attempts, unknown cost); never treat it as a pass;
    - **untested**: considered but not run.
 
    Lead with the cheapest eligible replacement, then the others, then the caveats (sample size, what the checks cannot judge, unknown costs or dates, references the audit may have missed).
@@ -54,7 +54,7 @@ Turn "my model is going away" into a tested replacement. This skill strings the 
 9. **Plan the switch, don't make it.** List the locations to change (from step 1, plus any the user named), and suggest moving hard-coded IDs into configuration so the next migration is one edit. For new routing, ask the planned switch date, then build the chain from the replacements only:
    - first re-rank with the same rules and `as_of` set to the switch date (`modelfinder_rank_eval_results` with `eligibility`), and note which replacements are still eligible on that date; one that retires soon after the switch drops out here;
    - then build the chain only from those (`make_routing.py --eligibility rules.json --chain <ids>`, or `modelfinder_generate_routing` with `eligibility` and `chain`). An explicit chain is used as given and is not filtered by eligibility, so never list the retiring model, even if it still passes today, or a replacement that is not eligible on the switch date; keep their results in the report only;
-   - if no replacement is eligible on the switch date, say so and stop: no routing.
+   - if no replacement qualifies on the switch date, say so and stop: no routing.
 
    Recommend re-running this eval before the retirement date and after any prompt change. Do not edit the user's code, change any default model, deploy anything or claim the migration is done.
 
@@ -64,8 +64,8 @@ If the host cannot execute code or reach the network, give the user the finished
 
 ## Guarantees and limits
 
-- Model Finder never looks up retirement dates, never bundles them, and runs no alert service. `lifecycle` holds only dates confirmed by an official notice, with `source` and `checked`; anything else stays a planning note and the model stays `unknown`.
-- A missing date is `unknown`, never a pass. The retirement rule uses whole days from the date it is judged on (the run's date at eval time, today's date when saved results are re-read), or from the `as_of` you set for the switch.
+- Model Finder never looks up retirement dates, never bundles them, and runs no alert service. `lifecycle` holds only what an official page shows, always with `source` and `checked`: a retirement date, or `"retires_on": null` when the page was checked and announces none (this passes the rule). Anything else stays a planning note.
+- An unverified lifecycle (`lifecycle: null`, or one without `source` and `checked`) is `unknown`, never a pass. The retirement rule uses whole days from the date it is judged on (the run's date at eval time, today's date when saved results are re-read), or from the `as_of` you set for the switch.
 - The audit is a starting point: it recognises quoted model ID literals, pages its results, caps locations per ID and skips secret-like files, so confirm the full list with the user and a direct search.
 - The MCP tools named here never call providers, read keys or write files. Only `eval_models.py` calls providers, and only when the user runs it, with keys read from environment variables.
 - The skill only advises: no code edits, no default-model changes, no deployment.

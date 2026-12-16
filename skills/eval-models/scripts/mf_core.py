@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import statistics
 import math
 import os
 import re
@@ -449,6 +450,8 @@ def example_evidence(records: List[Dict[str, Any]], candidate_id: str,
 
     groups: Dict[str, List[str]] = {}
     for ex in examples:
+        if not ex.get("tags_known", True):  # version 1: no tags recorded, so no tag groups (not "untagged")
+            continue
         for tag in ex.get("tags") or [UNTAGGED]:
             groups.setdefault(tag, []).append(ex["id"])
     return {
@@ -484,9 +487,13 @@ REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
 
-def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]:
+def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: Any = None,
+                         require_quality: Any = False) -> Dict[str, Any]:
     """Validate eligibility rules, e.g. {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.9},
-    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected."""
+    "max_p95_ms": 2000, "require": ["cost", "latency"]}. Unknown keys are rejected.
+
+    Rules that set no pass-rate rule keep the run's pass_threshold as `min_pass_rate`, so a latency or
+    require rule never makes a model that fails every check eligible."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError(f"{where} must be a non-empty object of rules.")
     allowed = set(ELIGIBILITY_RATE_RULES) | set(ELIGIBILITY_LATENCY_RULES) | {"min_tag_pass_rate", "require", RETIREMENT_RULE, "as_of", "judged_on"}
@@ -528,7 +535,47 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
             raise ConfigError(f"{where}.require must list any of: {', '.join(REQUIRE_KINDS)}.")
         rules["require"] = sorted(set(req))
+    rules = with_pass_floor(rules, pass_threshold)
+    if not any(key != "require" for key in rules) and not rules.get("require"):
+        raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
+    if require_quality and not any(key in rules for key in QUALITY_RULES):
+        hint = ("set pass_threshold in the eval config" if require_quality == "config"
+                else "these results record no pass_threshold set by their config")
+        raise ConfigError(f"{where} sets no pass-rate rule, so a model that fails every check could be eligible. "
+                          f"Add min_pass_rate, min_example_pass_rate or min_tag_pass_rate ({hint}).")
     return rules
+
+
+QUALITY_RULES = ("min_pass_rate", "min_example_pass_rate", "min_tag_pass_rate")
+LATENCY_FIELDS = {"max_p95_ms": ("p95_latency_ms", "p95"), "max_median_ms": ("median_latency_ms", "median")}
+
+
+def percentile(values: List[float], pct: float) -> Optional[float]:
+    """Nearest-rank percentile: the eval script's p95 and its latency bounds both use this one definition."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
+
+
+def latency_bounds(latencies: List[float], errored: int) -> Optional[Dict[str, List[Optional[float]]]]:
+    """Lowest and highest possible median and p95 when errored attempts (timeouts included) have no latency:
+    counted as 0 ms for the low bound and as unbounded for the high bound (None). None when nothing errored."""
+    if not errored or not latencies:
+        return None
+    inf = float("inf")
+    low, high = latencies + [0.0] * errored, latencies + [inf] * errored
+    finite = lambda v: None if v is None or v == inf else float(v)
+    return {"median": [finite(statistics.median(low)), finite(statistics.median(high))],
+            "p95": [finite(percentile(low, 0.95)), finite(percentile(high, 0.95))]}
+
+
+def with_pass_floor(rules: Dict[str, Any], pass_threshold: Any) -> Dict[str, Any]:
+    """Add the run's pass_threshold as min_pass_rate when the rules set no pass-rate rule of their own."""
+    numeric = isinstance(pass_threshold, (int, float)) and not isinstance(pass_threshold, bool)
+    if not numeric or any(key in rules for key in QUALITY_RULES):
+        return rules
+    return {"min_pass_rate": float(pass_threshold), **rules}
 
 
 def default_eligibility(pass_threshold: Any) -> Dict[str, Any]:
@@ -604,6 +651,19 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({days} days from {today}), {need}"}
 
 
+def _latency_range(stored: Any, stat: str) -> Optional[Tuple[float, Optional[float]]]:
+    """A stored [low, high] latency range, or None when missing or malformed (results.json is user input).
+    low must be a number; high is a number or None (unbounded)."""
+    pair = stored.get(stat) if isinstance(stored, dict) else None
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        return None
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v >= 0
+    low, high = pair
+    if not num(low) or not (high is None or (num(high) and high >= low)):
+        return None
+    return float(low), (float(high) if high is not None else None)
+
+
 def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: Optional[Dict[str, Any]],
                          examples: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Apply validated rules to one candidate's summary row and evidence.
@@ -625,24 +685,41 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         low, high = _example_rate_bounds([ex["id"] for ex in examples], evidence) if evidence else (None, None)
         reasons.append(_rate_check("min_example_pass_rate", rules["min_example_pass_rate"], low, high,
                                    "example pass rate"))
+    tags_known = all(ex.get("tags_known", True) for ex in examples)
     for tag, minimum in (rules.get("min_tag_pass_rate") or {}).items():
         ids = [ex["id"] for ex in examples if tag in (ex.get("tags") or [UNTAGGED])]
         rule = f"min_tag_pass_rate.{tag}"
+        if not tags_known:
+            reasons.append({"rule": rule, "outcome": "unknown", "detail": "these results do not record example tags (version 1)"})
+            continue
         if not ids:
             reasons.append({"rule": rule, "outcome": "unknown", "detail": f"no examples tagged {tag!r} in these results"})
             continue
         low, high = _example_rate_bounds(ids, evidence) if evidence else (None, None)
         reasons.append(_rate_check(rule, minimum, low, high, f"{tag!r} example pass rate"))
     missing = (evidence or {}).get("missing_measurements") or {}
-    for key, field in (("max_p95_ms", "p95_latency_ms"), ("max_median_ms", "median_latency_ms")):
+    for key, (field, stat) in LATENCY_FIELDS.items():
         if key not in rules:
             continue
         value = row.get(field)
         unfinished = (evidence or {}).get("incomplete_attempts") or 0
-        if value is None or missing.get("latency") or unfinished:
+        errored = (evidence or {}).get("errored_attempts") or row.get("errors") or 0
+        bounds = _latency_range(row.get("latency_bounds_ms"), stat) if errored else None
+        if value is not None and not missing.get("latency") and not unfinished and errored and bounds:
+            # Errored attempts (timeouts included) have no latency: judge the range they allow.
+            low, high = bounds
+            limit = rules[key]
+            span = f"{stat} latency between {low:,.0f} ms and " + (f"{high:,.0f} ms" if high is not None else "unbounded")
+            detail = f"{span} ({errored} errored attempts have no latency), limit {limit:,.0f} ms"
+            outcome = ("fail" if low is not None and low > limit
+                       else "pass" if high is not None and high <= limit else "unknown")
+            reasons.append({"rule": key, "outcome": outcome, "detail": detail})
+        elif value is None or missing.get("latency") or unfinished or errored:
             # A percentile can move either way when more attempts arrive, so no verdict until all are in.
             gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
-                   else f"{unfinished} scheduled attempts not completed" if unfinished else "no latency measured")
+                   else f"{unfinished} scheduled attempts not completed" if unfinished
+                   else f"{errored} errored attempts (such as timeouts) have no latency and these results "
+                        "carry no latency range" if errored else "no latency measured")
             reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
         else:
             ok = value <= rules[key]
@@ -695,10 +772,18 @@ def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = Non
     """The rules to apply: explicit rules, else those stored in the results, else the run's pass_threshold.
     None when the file has none of these: verdicts then come from each row's recorded meets_threshold.
     This is for judging saved results, so a retirement rule without a user-set `as_of` is dated today."""
+    # The run's pass_threshold is a floor for explicit rules only when its config set it (1.0 is just the default).
+    # Older files have no pass_threshold_set: any value other than the 1.0 default must have been set by hand.
+    threshold = results.get("pass_threshold")
+    marked = results.get("pass_threshold_set")
+    numeric = isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+    was_set = bool(marked) if marked is not None else (numeric and threshold != 1.0)
+    threshold = threshold if was_set else None
     if rules is not None:
-        return _judged_today(validate_eligibility(rules))
+        return _judged_today(validate_eligibility(rules, pass_threshold=threshold, require_quality=True))
     if results.get("eligibility_rules"):
-        return _judged_today(validate_eligibility(results["eligibility_rules"]))
+        # Stored rules are already final (the eval script added any floor when it ran).
+        return _judged_today(validate_eligibility(results["eligibility_rules"], "eligibility_rules"))
     if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
         return default_eligibility(results["pass_threshold"])
     return None
@@ -721,7 +806,11 @@ def row_verdict(row: Dict[str, Any], rules: Optional[Dict[str, Any]], evidence: 
 
 def apply_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """Eligibility verdict per candidate id for a results object (v1 or v2); rules as in resolve_rules()."""
-    rules = resolve_rules(results, rules)
+    return verdicts_under(results, resolve_rules(results, rules))
+
+
+def verdicts_under(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Verdict per candidate id under rules that are already resolved (no floor or default is added)."""
     examples = results_examples(results)
     return {row["id"]: row_verdict(row, rules, results_evidence(results, row["id"]), examples)
             for row in results.get("summary") or [] if isinstance(row, dict) and "id" in row}
@@ -731,7 +820,8 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Examples of a results object as [{"id", "tags", "fingerprint"}].
 
     Version 1 files have no example list: ids come from the records in first-seen order, tags are
-    empty and fingerprints are None (compatibility with other runs is unknown)."""
+    empty and fingerprints are None (compatibility with other runs is unknown). Their examples carry
+    `tags_known: False`, because an empty list there means "not recorded", not "untagged"."""
     if results_schema_version(results) >= 2 and isinstance(results.get("examples"), list):
         return [{"id": ex.get("id"), "tags": list(ex.get("tags") or []), "fingerprint": ex.get("fingerprint")}
                 for ex in results["examples"] if isinstance(ex, dict)]
@@ -739,7 +829,7 @@ def results_examples(results: Dict[str, Any]) -> List[Dict[str, Any]]:
     for rec in results.get("records") or []:
         if isinstance(rec, dict) and rec.get("example") not in seen:
             seen.append(rec.get("example"))
-    return [{"id": eid, "tags": [], "fingerprint": None} for eid in seen]
+    return [{"id": eid, "tags": [], "fingerprint": None, "tags_known": False} for eid in seen]
 
 
 def _plural(n: int, word: str) -> str:
@@ -837,7 +927,8 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
         "unique_examples": len(examples) if examples else None,
         "configured_repeats": results.get("repeats"),
         "tags": tags,
-        "untagged_examples": sum(1 for ex in examples if not ex["tags"]) if examples else None,
+        "untagged_examples": (sum(1 for ex in examples if not ex["tags"])
+                              if examples and all(ex.get("tags_known", True) for ex in examples) else None),
         "fingerprints": f"{fingerprinted} of {len(examples)} examples" if examples else "unknown",
         "eligibility_rules": rules_used if rules_used is not None else {},
         "notes": notes + ([] if rules_used is not None else
@@ -849,18 +940,14 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
 
 def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
-    With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
-    rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
-    so a verdict saved at eval time can go stale. A user-set `as_of` is kept, so those verdicts stay fixed.
-    Without `as_of` the retirement rule is judged on today's date (UTC), recorded as `judged_on`; the
-    `judged_on` an earlier run stored is replaced, never reused."""
-    if rules is None:
-        stored = results.get("eligibility_rules")
-        if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
-            return results
-        rules = stored
+    With rules None, the rules the evidence report uses are applied (stored rules, else the run's
+    pass_threshold; see resolve_rules), so ranking, routing and the evidence report always agree. Only a
+    file with neither is returned unchanged: rows then keep their recorded meets_threshold. A retirement
+    rule is judged on today's date (UTC, recorded as `judged_on`) unless a user-set `as_of` fixes it."""
     rules = resolve_rules(results, rules)
-    verdicts = apply_eligibility(results, rules)
+    if rules is None:
+        return results
+    verdicts = verdicts_under(results, rules)  # resolved once: stored rules are not topped up again
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
             for r in results.get("summary") or []]
     return dict(results, summary=rows, eligibility_rules=rules)

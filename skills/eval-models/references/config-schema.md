@@ -9,7 +9,7 @@ A JSON object. Unknown top-level fields are ignored.
 | `settings.timeout_s` | no | 1–600, default 60. |
 | `settings.temperature` | no | 0–2. Omit for models that reject it (some reasoning models do). |
 | `settings.system` | no | System prompt, up to 50,000 chars. |
-| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. Used as the eligibility rule when `eligibility` is not set. |
+| `pass_threshold` | no | 0–1, default 1.0. Fraction of calls that must pass every check. Used as the eligibility rule when `eligibility` is not set; when `eligibility` sets no pass-rate rule of its own, an explicitly set `pass_threshold` is added to it as `min_pass_rate`. Eligibility with no pass-rate rule and no `pass_threshold` is rejected, so the pass-rate floor is always one you chose and the 1.0 default is never a hidden floor. |
 | `eligibility` | no | Rules a model must meet to be recommended or routed to; see [Eligibility](#eligibility). Default: `{"min_pass_rate": pass_threshold}`. |
 | `repeats` | no | 1–10, default 1. Use 3+ for noisy tasks. |
 | `candidates` | yes | 1–10 objects, below. |
@@ -91,7 +91,7 @@ Version 1 results files (`model-finder-eval/1`) still load in the ranking and ro
 
 ## Eligibility
 
-One evaluator decides which models qualify, for the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` / `make_routing.py`, and (later) the CI gate. Rules (all optional, at least one):
+One evaluator decides which models qualify, for the recommendation, `modelfinder_rank_eval_results`, `modelfinder_generate_routing` / `make_routing.py`, and (later) the CI gate. Rules (all optional, at least one; at least one pass-rate rule unless the config sets `pass_threshold`):
 
 | Rule | Meaning |
 |---|---|
@@ -102,7 +102,7 @@ One evaluator decides which models qualify, for the recommendation, `modelfinder
 | `min_days_before_retirement` | Whole days a model must still be available. Uses the candidate's `lifecycle.retires_on`; closer than this, or already past = `ineligible`; `lifecycle: null` (not verified) = `unknown`; a verified `"retires_on": null` (none announced) passes. Optional `as_of` (`YYYY-MM-DD`). With it, every verdict uses that date, including when the saved results.json is re-read. Without it, `eval_models.py` uses the run's date and records it as `judged_on` (written by the tool, not by you); ranking or routing the saved file later judges the rule again on that day's date (UTC), so a model that has since retired or come inside the minimum is no longer eligible. |
 | `require` | Evidence that must be present: any of `cost`, `usage`, `latency`, `complete` (every scheduled attempt finished). |
 
-Each model gets `eligibility: {status, reasons}` in `summary[]`, with one reason per rule (`pass`, `fail` or `unknown`, plus a detail). Precedence: any known rule failure → `ineligible`; otherwise any missing evidence → `unknown`; otherwise `eligible`. Missing evidence is never counted as a pass: when attempts are missing, a rate is checked against its best and worst possible values, and only a result that holds either way is a pass or a fail. An example counts as passing for sure only when all its configured repeats completed and passed. Latency limits stay `unknown` until every scheduled attempt has finished, because a percentile can move either way as attempts arrive. `require: usage` needs at least one successful attempt, so an all-error run is never `eligible`, and `require: complete` needs a known number of scheduled attempts, so version 1 files without `repeats` are `unknown`.
+Each model gets `eligibility: {status, reasons}` in `summary[]`, with one reason per rule (`pass`, `fail` or `unknown`, plus a detail). Precedence: any known rule failure → `ineligible`; otherwise any missing evidence → `unknown`; otherwise `eligible`. Missing evidence is never counted as a pass: when attempts are missing, a rate is checked against its best and worst possible values, and only a result that holds either way is a pass or a fail. An example counts as passing for sure only when all its configured repeats completed and passed. Latency limits stay `unknown` until every scheduled attempt has finished, because a percentile can move either way as attempts arrive. Errored attempts (timeouts included) have no latency: each row stores `latency_bounds_ms`, the median and p95 with those attempts counted as 0 ms (low) and as unbounded (high), and a limit passes only if the high bound is within it, fails if even the low bound exceeds it, and is `unknown` in between. `require: usage` needs at least one successful attempt, so an all-error run is never `eligible`, and `require: complete` needs a known number of scheduled attempts, so version 1 files without `repeats` are `unknown`.
 
 The rules used are stored as `eligibility_rules` in `results.json`. Both MCP tools and `make_routing.py --eligibility rules.json` can re-apply different rules to existing results. Version 1 results files fall back to `pass_threshold`; rules that need per-example evidence come out `unknown` when the file has no records.
 

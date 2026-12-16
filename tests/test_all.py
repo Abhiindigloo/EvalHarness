@@ -68,7 +68,7 @@ class MockProvider(BaseHTTPRequestHandler):
         if self.path == "/v1/chat/completions":
             model = req["model"]
             prompt = req["messages"][-1]["content"]
-            if model == "redirect":
+            if model == "redirect" or (model == "partial" and "hard" in prompt):
                 self.send_response(302)
                 self.send_header("Location", "https://example.com/steal")
                 self.end_headers()
@@ -226,6 +226,8 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(rows["cheap"]["pass_rate"], 0.5)
             self.assertEqual(rows["strong"]["pass_rate"], 1.0)
             self.assertEqual(results["recommendation"]["cheapest_passing"], "cheap")
+            self.assertTrue(results["pass_threshold_set"])  # the config sets pass_threshold 0.5
+            self.assertIsNone(rows["cheap"]["latency_bounds_ms"])  # nothing errored, so no range is needed
             self.assertIn("claude", results["recommendation"]["passing_unknown_cost"])
             self.assertIsNone(rows["claude"]["total_cost_usd"])
             # Gemini thinking tokens are billed as output: (100*1 + 50*4)/1e6 per call.
@@ -310,8 +312,8 @@ class EndToEndTest(unittest.TestCase):
                 v1.pop(key)
             self.assertEqual(routemod.build_routing(v1)[0]["chain"], routemod.build_routing(results)[0]["chain"])
             self.assertEqual(core.results_examples(v1),
-                             [{"id": "easy", "tags": [], "fingerprint": None},
-                              {"id": "hard", "tags": [], "fingerprint": None}])
+                             [{"id": "easy", "tags": [], "fingerprint": None, "tags_known": False},
+                              {"id": "hard", "tags": [], "fingerprint": None, "tags_known": False}])
 
             guards = self.tmp / "guards.json"
             guards.write_text(json.dumps({"checks": [{"type": "json_keys", "keys": ["invoice", "total"]}]}))
@@ -396,6 +398,26 @@ class EndToEndTest(unittest.TestCase):
             entry = {c["id"]: c for c in report["candidates"]}["free"]
             self.assertEqual(entry["rate_limited_attempts"], 2)
             self.assertIn("rate-limited", entry["evidence_gaps"])
+
+    def test_errored_attempts_store_a_latency_range(self):
+        with MockServer() as srv:
+            cfg = json.loads(self._config(srv.url).read_text())
+            cfg["candidates"] = cfg["candidates"][:1] + [
+                {"id": "partial", "provider": "openai_compatible", "model": "partial", "base_url": srv.url,
+                 "api_key_env": "MF_TEST_KEY", "price_per_million": price(0.1, 0.4)}]
+            cfg["eligibility"] = {"min_pass_rate": 0.0, "max_p95_ms": 60000, "max_median_ms": 60000}
+            path = self.tmp / "partial.json"
+            path.write_text(json.dumps(cfg))
+            out = self.tmp / "partial"
+            self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
+            results = json.loads((out / "results.json").read_text())
+            row = {r["id"]: r for r in results["summary"]}["partial"]
+            self.assertEqual(row["errors"], 1)
+            ok = [r["latency_ms"] for r in results["records"] if r["candidate"] == "partial" and not r["error"]]
+            self.assertEqual(row["latency_bounds_ms"]["p95"], [ok[0], None])  # the error may have taken any time
+            self.assertEqual(row["p95_latency_ms"], core.percentile(ok, 0.95))
+            reasons = {r["rule"]: r["outcome"] for r in row["eligibility"]["reasons"]}
+            self.assertEqual((reasons["max_p95_ms"], reasons["max_median_ms"]), ("unknown", "unknown"))
 
     def test_retry_redirect_and_dry_run(self):
         with MockServer() as srv:
@@ -521,6 +543,30 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(core.ConfigError):
             evalmod.parse_config({"settings": {"max_output_tokens": 10}, "candidates": [cand],
                                   "examples": [dict(ex, tags=["Bad Tag"])]})
+        # A tag rule must name a tag some example carries; untagged only counts when an example has no tags.
+        base = {"settings": {"max_output_tokens": 10}, "candidates": [cand]}
+        both = [dict(ex, tags=["a"]), dict(ex, id="f")]
+        for tag in ("a", "untagged"):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
+        # No pass-rate rule and no pass_threshold: rejected, neither floorless nor a hidden 100% floor.
+        with self.assertRaisesRegex(core.ConfigError, "set pass_threshold in the eval config"):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
+        with self.assertRaises(core.ConfigError):
+            evalmod.parse_config(dict(base, examples=both, eligibility={"require": ["latency"]}))
+        self.assertFalse(evalmod.parse_config(dict(base, examples=both))["pass_threshold_set"])
+        # Ranking and routing keep those stored rules as they are, even though results carry pass_threshold 1.0.
+        saved = {"schema": "model-finder-eval/1", "pass_threshold": 1.0, "eligibility_rules": {"max_p95_ms": 2000},
+                 "summary": [{"id": "m", "pass_rate": 0.99, "passed": 99, "calls": 100, "p95_latency_ms": 900.0,
+                              "median_latency_ms": 500.0}]}
+        ranked = core.with_eligibility(saved, None)
+        self.assertEqual(ranked["summary"][0]["eligibility"]["status"], "eligible")
+        self.assertEqual(ranked["eligibility_rules"], {"max_p95_ms": 2000.0})
+        self.assertEqual(core.evidence_report(saved)["candidates"][0]["eligibility"]["status"], "eligible")
+        explicit = evalmod.parse_config(dict(base, examples=both, pass_threshold=0.8, eligibility={"max_p95_ms": 2000}))
+        self.assertEqual(explicit["eligibility"], {"min_pass_rate": 0.8, "max_p95_ms": 2000.0})
+        for examples, tag in ((both, "typo"), ([dict(ex, tags=["a"])], "untagged")):
+            with self.assertRaises(core.ConfigError, msg=tag):
+                evalmod.parse_config(dict(base, examples=examples, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
 
     def test_schema_versions(self):
         self.assertEqual(core.results_schema_version({"schema": "model-finder-eval/1"}), 1)
@@ -673,11 +719,69 @@ class EligibilityTest(unittest.TestCase):
         at_run = core.evaluate_eligibility(old, saved["eligibility_rules"], None, self.EXAMPLES)
         self.assertEqual(at_run["status"], "eligible")  # what the run itself saw on its own date
         # Rules given now without as_of are judged today too, whatever judged_on they carry.
-        given = core.with_eligibility(saved, {"min_days_before_retirement": 30, "judged_on": "2020-01-01"})
+        given = core.with_eligibility(saved, {"min_pass_rate": 0.0, "min_days_before_retirement": 30, "judged_on": "2020-01-01"})
         self.assertEqual(given["summary"][0]["eligibility"]["status"], "ineligible")
-        # Without a retirement rule, saved verdicts are returned as they are.
+        # Other stored rules are applied again too and give the same verdict as the saved one.
         plain = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_pass_rate": 0.5}}
-        self.assertIs(core.with_eligibility(plain, None), plain)
+        self.assertEqual(core.with_eligibility(plain, None)["summary"][0]["eligibility"]["status"], "eligible")
+        # A file with no rules and no pass_threshold keeps its recorded verdicts.
+        bare = {"schema": "model-finder-eval/1", "summary": [row]}
+        self.assertIs(core.with_eligibility(bare, None), bare)
+
+    def test_rule_set_must_check_something(self):
+        for empty in ({"require": []},):
+            with self.assertRaises(core.ConfigError, msg=repr(empty)):
+                core.validate_eligibility(empty)
+        self.assertEqual(core.validate_eligibility({"min_pass_rate": 0.9, "require": []}),
+                         {"min_pass_rate": 0.9, "require": []})
+
+    def v2_without_verdicts(self):
+        # Two scheduled repeats, one completed and passing; saved before verdicts were stored.
+        rec = {"candidate": "m", "example": "a", "passed": True, "cost_usd": 0.001, "uncached_input_tokens": 5,
+               "output_tokens": 5, "latency_ms": 100.0}
+        ev = core.example_evidence([rec], "m", [{"id": "a", "tags": [], "fingerprint": "f"}], 2)
+        self.assertEqual((ev["scheduled_attempts"], ev["completed_attempts"]), (2, 1))
+        row = self.row(passed=1, calls=1, pass_rate=1.0, meets_threshold=True, evidence=ev)
+        return {"schema": "model-finder-eval/2", "schema_version": 2, "repeats": 2, "pass_threshold": 1.0,
+                "examples": [{"id": "a", "tags": [], "fingerprint": "f"}], "summary": [row]}
+
+    def test_ranking_and_evidence_report_agree_without_stored_verdicts(self):
+        results = self.v2_without_verdicts()
+        self.assertTrue(core.row_is_eligible(results["summary"][0]))  # the recorded meets_threshold alone
+        ranked = core.with_eligibility(results, None)["summary"][0]
+        report = core.evidence_report(results)["candidates"][0]["eligibility"]
+        self.assertEqual(ranked["eligibility"]["status"], "unknown")
+        self.assertEqual(report["status"], "unknown")
+        self.assertFalse(core.row_is_eligible(ranked))
+
+
+    def test_v1_tag_rules_are_unknown(self):
+        # Version 1 files record no tags: an empty list there is "not recorded", never "untagged".
+        rec = {"candidate": "m", "example": "e1", "passed": False, "error": None, "cost_usd": 0.1, "latency_ms": 5.0,
+               "uncached_input_tokens": 1, "output_tokens": 1}
+        v1 = {"schema": "model-finder-eval/1", "pass_threshold": 0.0, "pass_threshold_set": True, "records": [rec],
+              "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 1, "cost_known": True}]}
+        self.assertFalse(core.results_examples(v1)[0]["tags_known"])
+        verdict = core.apply_eligibility(v1, {"min_tag_pass_rate": {"untagged": 0.5}})["m"]
+        tag_reason = {r["rule"]: r for r in verdict["reasons"]}["min_tag_pass_rate.untagged"]
+        self.assertEqual(tag_reason["outcome"], "unknown")
+        self.assertIn("version 1", tag_reason["detail"])
+        # The evidence report agrees: no "untagged" group or count for a file that records no tags.
+        report = core.evidence_report(v1)
+        self.assertIsNone(report["untagged_examples"])
+        self.assertNotIn("untagged", report["candidates"][0].get("by_tag") or {})
+
+    def test_unverified_lifecycle_from_results_is_unknown(self):
+        # Rows read from any results.json are not validated: a lifecycle without source and checked never passes.
+        for lc in ({"retires_on": None}, {"retires_on": None, "source": "https://x/d"},
+                   {"retires_on": "2099-01-01"}, {"retires_on": None, "source": " ", "checked": "2026-12-15"}):
+            row = self.row(); row["lifecycle"] = lc
+            v = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+            self.assertEqual(v["status"], "unknown", lc)
+        row = self.row(); row["lifecycle"] = {"retires_on": None, "source": "https://x/d", "checked": "2026-12-15"}
+        ok = self.verdict({"min_days_before_retirement": 30, "as_of": "2026-12-15"}, row=row)
+        self.assertEqual(ok["status"], "eligible")
+        self.assertIn("checked 2026-12-15", ok["reasons"][0]["detail"])
 
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}
@@ -736,7 +840,7 @@ class EligibilityTest(unittest.TestCase):
         self.assertEqual(self.verdict({"min_tag_pass_rate": {"untagged": 1.0}}, evidence=ev)["status"], "eligible")
 
     def test_v1_results_without_records(self):
-        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8,
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8, "pass_threshold_set": True,
                    "summary": [{"id": "m", "pass_rate": 0.9, "passed": 9, "meets_threshold": True, "cost_known": True}]}
         self.assertEqual(core.apply_eligibility(results)["m"]["status"], "eligible")
         tagged = core.apply_eligibility(results, core.validate_eligibility({"min_example_pass_rate": 0.5}))
@@ -747,7 +851,71 @@ class EligibilityTest(unittest.TestCase):
                                                "output_tokens": 1}])
         complete = core.apply_eligibility(with_records, core.validate_eligibility({"require": ["complete"]}))["m"]
         self.assertEqual(complete["status"], "unknown")
-        self.assertIn("configured repeats unknown", complete["reasons"][0]["detail"])
+        reasons = {r["rule"]: r for r in complete["reasons"]}
+        self.assertIn("configured repeats unknown", reasons["require.complete"]["detail"])
+        self.assertEqual(reasons["min_pass_rate"]["outcome"], "pass")  # the run's pass_threshold stays a floor
+
+    def test_rules_without_a_pass_rate_keep_the_threshold_floor(self):
+        rules = core.validate_eligibility({"max_p95_ms": 2000}, pass_threshold=0.9)
+        self.assertEqual(rules, {"min_pass_rate": 0.9, "max_p95_ms": 2000.0})
+        self.assertEqual(core.validate_eligibility({"require": []}, pass_threshold=0.9), {"min_pass_rate": 0.9, "require": []})
+        own = {"min_example_pass_rate": 0.8, "max_p95_ms": 2000}
+        self.assertNotIn("min_pass_rate", core.validate_eligibility(own, pass_threshold=0.9))
+        failing = self.row(passed=0, pass_rate=0.0)
+        v = core.evaluate_eligibility(failing, rules, self.evidence({"a": "fail", "b": "fail", "c": "fail"},
+                                                                    {"a": 2, "b": 2, "c": 2}), self.EXAMPLES)
+        self.assertEqual(v["status"], "ineligible")
+        # Re-ranking a results file with rules that omit a pass rate keeps the run's pass_threshold if it set one,
+        # and refuses otherwise (no hidden 1.0 floor, no floorless rules).
+        results = {"schema": "model-finder-eval/1", "pass_threshold": 0.8, "pass_threshold_set": True,
+                   "summary": [{"id": "m", "pass_rate": 0.0, "passed": 0, "calls": 4, "p95_latency_ms": 10.0,
+                                "median_latency_ms": 5.0}]}
+        self.assertEqual(core.apply_eligibility(results, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+        legacy = {k: v for k, v in results.items() if k != "pass_threshold_set"}  # older file, 0.8 set by hand
+        self.assertEqual(core.apply_eligibility(legacy, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
+        with self.assertRaises(core.ConfigError):  # older file at the 1.0 default: no floor to keep
+            core.apply_eligibility(dict(legacy, pass_threshold=1.0), {"max_p95_ms": 2000})
+        unset = dict(results, pass_threshold=1.0, pass_threshold_set=False)
+        with self.assertRaisesRegex(core.ConfigError, "record no pass_threshold set by their config"):
+            core.apply_eligibility(unset, {"max_p95_ms": 2000})
+        self.assertEqual(core.apply_eligibility(unset, {"min_pass_rate": 0.0, "max_p95_ms": 2000})["m"]["status"], "eligible")
+
+    def test_errored_attempts_bound_latency(self):
+        ev = self.evidence({"a": "pass", "b": "pass", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
+        ev["errored_attempts"] = 1  # e.g. a 60 s timeout, which has no latency
+        # Without a stored range the limit cannot be judged.
+        v = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1), evidence=ev)
+        self.assertEqual(v["status"], "unknown")
+        self.assertIn("errored attempts", v["reasons"][0]["detail"])
+        # 99 fast successes and one error: p95 stays within the limit whatever the error took.
+        fast = core.latency_bounds([100.0] * 99, 1)
+        self.assertEqual(fast["p95"], [100.0, 100.0])
+        ok = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, latency_bounds_ms=fast), evidence=ev)
+        self.assertEqual(ok["status"], "eligible")
+        # Already too slow even if the error took 0 ms: a real failure, not unknown.
+        slow = core.latency_bounds([3000.0] * 9, 1)
+        bad = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, p95_latency_ms=3000.0, latency_bounds_ms=slow),
+                           evidence=ev)
+        self.assertEqual(bad["status"], "ineligible")
+        # 8% errors (timeouts) can push p95 past the limit: unknown, never a pass.
+        mixed = core.latency_bounds([100.0] * 92, 8)
+        self.assertIsNone(mixed["p95"][1])
+        maybe = self.verdict({"max_p95_ms": 500}, row=self.row(errors=8, latency_bounds_ms=mixed), evidence=ev)
+        self.assertEqual(maybe["status"], "unknown")
+        self.assertIn("unbounded", maybe["reasons"][0]["detail"])
+        self.assertIsNone(core.latency_bounds([100.0], 0))
+        # Median uses its own key: 5 successes at 50 ms plus 5 errors give [25, unbounded] (statistics.median).
+        med = core.latency_bounds([50.0] * 5, 5)
+        self.assertEqual(med["median"], [25.0, None])
+        five = self.evidence({"a": "pass", "b": "mixed", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
+        five["errored_attempts"] = 5
+        fast_row = self.row(errors=5, median_latency_ms=50.0, latency_bounds_ms=med)
+        self.assertEqual(self.verdict({"max_median_ms": 20}, row=fast_row, evidence=five)["status"], "ineligible")
+        self.assertEqual(self.verdict({"max_median_ms": 200}, row=fast_row, evidence=five)["status"], "unknown")
+        # A malformed range from a hand-edited results.json is "no range", never a crash.
+        for bad in ({"p95": [None, 1.0]}, {"p95": [1.0]}, {"p95": "x"}, [1, 2], {"p95": [5.0, 1.0]}, {"p95": [True, 2.0]}):
+            v = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, latency_bounds_ms=bad), evidence=ev)
+            self.assertEqual(v["status"], "unknown", bad)
 
 
 class RankingTest(unittest.TestCase):
