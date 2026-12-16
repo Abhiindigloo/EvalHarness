@@ -34,6 +34,11 @@ Eligibility fixes from review.
 - **One verdict everywhere**: ranking and routing apply the stored rules, else `pass_threshold`, just like the evidence report, instead of each row's recorded `meets_threshold`.
 - **Tag rules checked up front**: `min_tag_pass_rate` must name a tag some example carries, so a typo fails before a paid run.
 
+README.
+
+- **See it**: four gallery images (rank, audit, evaluate, route) rendered from Model Finder 1.4.0's own tool output on synthetic results, in `assets/gallery/`.
+- **What's new in 1.4.0** section, a Migrate step in the flow diagram, an `eligibility` example in Quick start, and the tool count corrected to eleven.
+
 New skill: migrate-model.
 
 - **`migrate-model`** plans a move off a model that is being retired or deprecated: it locates the model ID with the audit (a starting point: it pages results and caps locations, so the skill also asks for a direct search and runtime configuration), records retirement dates as `lifecycle` only from an official notice (never looked up or guessed; a remembered date stays a planning note), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and plans routing from the replacements only, re-checked as of the planned switch date. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
