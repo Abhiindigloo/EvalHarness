@@ -358,6 +358,11 @@ class McpProtocolTest(unittest.TestCase):
 
             chk = result_json(c.call("modelfinder_check_output", {"text": "not json", "checks": [{"type": "json_keys", "keys": ["a"]}]}))
             self.assertFalse(chk["passed"])
+            started = time.monotonic()
+            redos = c.call("modelfinder_check_output", {"text": "a" * 30 + "!", "checks": [{"type": "regex", "pattern": "(a+)+$"}]})
+            self.assertTrue(redos["isError"])
+            self.assertIn("exponential time", redos["content"][0]["text"])
+            self.assertLess(time.monotonic() - started, 5.0)  # answered at once, not after the regex ran
 
             cand = {"id": "c1", "provider": "anthropic", "model": "claude-test", "api_key_env": "ANTHROPIC_API_KEY",
                     "price_per_million": None}
@@ -511,6 +516,8 @@ class McpProtocolTest(unittest.TestCase):
             page2 = result_json(c.call("modelfinder_audit_models", {"limit": 2, "offset": page1["pagination"]["next_offset"]}))
             self.assertFalse({m["id"] for m in page1["models"]} & {m["id"] for m in page2["models"]})
             total = page1["pagination"]["total"]
+            past = c.call("modelfinder_audit_models", {"offset": 10_000})
+            self.assertIn(f"Showing none of {total}: offset 10000 is past the end.", past["content"][0]["text"])
             self.assertEqual(page1["pagination"]["count"] + page2["pagination"]["count"] + max(0, total - 4), total)
             openai_only = result_json(c.call("modelfinder_audit_models", {"provider_family": "openai"}))
             self.assertTrue(openai_only["models"] and all(m["provider_family"] == "openai" for m in openai_only["models"]))

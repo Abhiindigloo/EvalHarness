@@ -60,7 +60,7 @@ Cloud-hosted routes (Bedrock, Vertex AI, Azure OpenAI) are reached through an Op
 | `contains` | `value`, `ignore_case`? | reply includes `value` |
 | `not_contains` | `value`, `ignore_case`? | reply does not include `value` |
 | `exact` | `value`, `ignore_case`? | trimmed reply equals trimmed `value` |
-| `regex` | `pattern` (≤500 chars) | pattern found (first 100,000 chars searched) |
+| `regex` | `pattern` (≤500 chars; a pattern that backtracks exponentially, such as `(a+)+$`, is rejected) | pattern found (first 100,000 chars searched) |
 | `json_keys` | `keys` | reply parses as a JSON object (one fenced block allowed) containing every key |
 | `max_chars` | `value` | reply length ≤ `value` |
 

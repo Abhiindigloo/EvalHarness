@@ -311,6 +311,38 @@ def validate_settings(raw: Any) -> Settings:
     )
 
 
+
+_PROBE_BASE_CHARS = ("a", "x", "0", " ", "-", ".")
+
+
+def regex_backtracks(compiled: "re.Pattern[str]") -> bool:
+    """True if the regex shows catastrophic backtracking on a short probe.
+
+    Python's `re` has no timeout, so a pattern such as (a+)+$ can hang a run, the router or the MCP server on
+    one unlucky reply. Each probe is a run of one character the pattern uses (plus a few common ones) ending
+    in a character that forces a failed match. A pattern whose time grows exponentially with the run's length
+    is rejected; one that grows linearly or polynomially passes. The probes are short, so even a bad pattern
+    costs only milliseconds here."""
+    chars = {c for c in compiled.pattern if c.isalnum() or c in " _-.,:;/@#"} | set(_PROBE_BASE_CHARS)
+    for char in sorted(chars)[:40]:
+        for tail in ("!", "\n"):
+            previous = None
+            for length in (10, 14, 18, 22):
+                took = min(_time_search(compiled, char * length + tail) for _ in range(2))
+                if took > 0.001:  # slow enough to judge the growth from the run 4 characters shorter
+                    if previous is not None and took > 6 * max(previous, 1e-5):
+                        return True
+                    break
+                previous = took
+    return False
+
+
+def _time_search(compiled: "re.Pattern[str]", text: str) -> float:
+    started = time.perf_counter()
+    compiled.search(text)
+    return time.perf_counter() - started
+
+
 def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dict[str, Any]]:
     if not isinstance(raw, list) or (not raw and not allow_empty) or len(raw) > 50:
         raise ConfigError(f"{where}: 'checks' must be a list of 1-50 checks.")
@@ -330,9 +362,12 @@ def validate_checks(raw: Any, where: str, allow_empty: bool = False) -> List[Dic
             if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN_CHARS:
                 raise ConfigError(f"{loc}: 'pattern' must be a string up to {MAX_PATTERN_CHARS} chars.")
             try:
-                re.compile(pattern)
+                compiled = re.compile(pattern)
             except re.error as exc:
                 raise ConfigError(f"{loc}: invalid regex ({exc}).") from None
+            if regex_backtracks(compiled):
+                raise ConfigError(f"{loc}: this regex can take exponential time on some replies (nested or "
+                                  "overlapping repeats such as (a+)+ or (a|a)*). Rewrite it without them.")
             out.append({"type": kind, "pattern": pattern})
         elif kind == "json_keys":
             keys = check.get("keys")

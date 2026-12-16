@@ -176,6 +176,18 @@ class ChecksTest(unittest.TestCase):
             with self.assertRaises(core.ConfigError):
                 core.validate_checks(bad, "t")
 
+    def test_backtracking_regex_is_rejected(self):
+        # Python's re has no timeout: a pattern like (a+)+$ could hang a run, the router or the MCP server.
+        for pattern in (r"(a+)+$", r"(a|a)*$", r"(a*)*$", r"(\w+\s?)+$", r"^(x+x+)+y$", r"(\d+)+$", r"^(a|aa)+$"):
+            started = time.monotonic()
+            with self.assertRaisesRegex(core.ConfigError, "exponential time"):
+                core.validate_checks([{"type": "regex", "pattern": pattern}], "t")
+            self.assertLess(time.monotonic() - started, 2.0, pattern)
+        for pattern in (r"^INV-\d+$", r'"category":\s*"(billing|refund|bug|other)"', r"\d{4}-\d{2}-\d{2}",
+                        r"(yes|no)+", r"^[A-Z][a-z]+( [A-Z][a-z]+)*$", r"^\s*\{.*\}\s*$", r"^(\d+,)*\d+$",
+                        r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}"):
+            self.assertEqual(core.validate_checks([{"type": "regex", "pattern": pattern}], "t")[0]["pattern"], pattern)
+
 
 class ValidationTest(unittest.TestCase):
     base = {"id": "a", "provider": "openai", "model": "gpt-x", "api_key_env": "OPENAI_API_KEY"}
