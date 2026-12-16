@@ -89,6 +89,9 @@ def litellm_yaml(chain: List[core.Candidate], timeout_s: float) -> str:
             lines.append(f"      api_key: {_q('os.environ/' + cand.api_key_env)}")
         if cand.provider == "openai_compatible":
             lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
+        elif cand.provider == "openai" and cand.base_url != core.DEFAULT_BASE_URLS["openai"]:
+            # base_url is stored without /v1 (validate_base_url); the OpenAI client expects api_base with it.
+            lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
         elif cand.base_url != core.DEFAULT_BASE_URLS[cand.provider]:
             lines.append(f"      api_base: {_q(cand.base_url)}")
     lines += ["litellm_settings:", "  num_retries: 2", f"  request_timeout: {int(timeout_s)}"]

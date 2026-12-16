@@ -92,6 +92,23 @@ class MockProvider(BaseHTTPRequestHandler):
                     return self._send(200, {"choices": []})
                 except OSError:
                     return None  # the client gave up, as the test intends
+            if model == "bignumber":
+                body = b'{"choices": [], "n": ' + b"9" * 5000 + b"}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return None
+            if model == "badshape":
+                return self._send(200, {"choices": [{"message": "x"}], "usage": []})
+            if model == "halferror":
+                self.send_response(500)
+                self.send_header("Content-Length", "50")
+                self.end_headers()
+                self.wfile.write(b"cut")
+                self.wfile.flush()
+                self.connection.close()
+                return None
             if model == "listjson":
                 return self._send(200, ["not", "an", "object"])
             text = BAD if (model == "cheap" and "hard" in prompt) else GOOD
@@ -1163,12 +1180,22 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(core.validate_base_url("https://api.example.com/openai/v1"),
                          "https://api.example.com/openai")
         self.assertEqual(core.validate_base_url("https://api.example.com/v10"), "https://api.example.com/v10")
+        # Validating a stored value again must not move the endpoint (routing re-reads results.json).
+        for given in ("https://gw.example.com/proxy/v1/v1", "https://gw.example.com/proxy/v1/v1beta/"):
+            once = core.validate_base_url(given)
+            self.assertEqual(once, "https://gw.example.com/proxy", given)
+            self.assertEqual(core.validate_base_url(once), once)
 
     def test_scrub_redacts_before_truncating(self):
         text = "x" * 490 + SECRET + " tail"
         out = core._scrub(text, SECRET)
         self.assertLessEqual(len(out), 500)
         self.assertNotIn(SECRET[:8], out)
+        # An error body that was itself cut off can end in the first part of the key.
+        cut = core._scrub("upstream echoed " + SECRET[:15], SECRET)
+        self.assertNotIn(SECRET[:6], cut)
+        self.assertTrue(cut.endswith("[redacted]"))
+        self.assertEqual(core._scrub("ends in sk", SECRET), "ends in sk")  # too short to be the key
 
     def test_timeout_and_bad_json_are_model_call_errors(self):
         with MockServer() as srv:
@@ -1178,6 +1205,40 @@ class ReviewFixesTest(unittest.TestCase):
             with self.assertRaises(core.ModelCallError) as ctx:
                 core.call_model(self._cand(srv.url, "listjson"), "hi", core.Settings(max_output_tokens=50, timeout_s=5))
             self.assertIn("not an object", str(ctx.exception))
+
+    def test_wrong_shape_broken_error_body_and_bad_key_are_model_call_errors(self):
+        settings = core.Settings(max_output_tokens=50, timeout_s=2)
+        with MockServer() as srv:
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "badshape"), "hi", settings)
+            self.assertIn("unexpected shape", str(ctx.exception))
+            if sys.version_info >= (3, 11):  # the integer digit limit exists from 3.11
+                with self.assertRaises(core.ModelCallError) as ctx:
+                    core.call_model(self._cand(srv.url, "bignumber"), "hi", settings)
+                self.assertIn("could not be read", str(ctx.exception))
+            old_retries, core.MAX_RETRIES = core.MAX_RETRIES, 0
+            try:
+                with self.assertRaises(core.ModelCallError) as ctx:
+                    core.call_model(self._cand(srv.url, "halferror"), "hi", settings)
+            finally:
+                core.MAX_RETRIES = old_retries
+            self.assertIn("HTTP 500", str(ctx.exception))
+            os.environ["MF_TEST_KEY"] = "sk-\u201cZZTOPSECRET\u201d-key"
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "strong"), "hi", settings)
+            self.assertIn("Could not build the request", str(ctx.exception))
+            self.assertNotIn("ZZTOPSECRET", str(ctx.exception))
+
+    def test_litellm_api_base_keeps_v1_for_openai_proxy(self):
+        mk = lambda provider, url: core.validate_candidate(
+            {"id": provider, "provider": provider, "model": "m", "base_url": url, "api_key_env": "MF_TEST_KEY"}, 0)
+        text = routemod.litellm_yaml([mk("openai", "https://proxy.example.com/v1"),
+                                      mk("openai_compatible", "https://other.example.com/v1")], 30)
+        self.assertIn('"https://proxy.example.com/v1"', text)
+        self.assertIn('"https://other.example.com/v1"', text)
+        default = core.validate_candidate({"id": "d", "provider": "openai", "model": "m",
+                                           "api_key_env": "MF_TEST_KEY"}, 0)
+        self.assertNotIn("api_base", routemod.litellm_yaml([default], 30))
 
     def test_latency_excludes_retry_wait(self):
         with MockServer() as srv:
