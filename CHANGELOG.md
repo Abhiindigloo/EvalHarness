@@ -23,7 +23,7 @@ Step 2 of 1.4.0: shared eligibility evaluator.
 
 Step 3 of 1.4.0: coverage and evidence report.
 
-- **New MCP tool `modelfinder_evidence_report`**: for a finished eval run (v1 or v2 results), shows how much evidence backs each model: unique examples vs configured repeats vs completed attempts, pass / fail / mixed / no-data examples, errors and missing cost / usage / latency, per-tag figures, and the eligibility verdict with every rule's reason. It accepts optional `eligibility` rules and a `candidates` filter, and adds file-level notes (v1 limits, missing records, small samples).
+- **New MCP tool `modelfinder_evidence_report`**: for a finished eval run (v1 or v2 results), shows how much evidence backs each model: unique examples vs configured repeats vs completed attempts, pass / fail / mixed / no-data examples, errors and missing cost / usage / latency, per-tag figures, and the eligibility verdict with every rule's reason. It accepts optional `eligibility` rules and a `candidates` filter, and adds file-level notes (v1 limits, missing records). Counts are always shown; there is no sample-size cutoff.
 - **Ranking shows evidence too**: each ranked model carries `evidence_summary` and `example_pass_rate`, and the markdown table has an Evidence column.
 - **One fallback everywhere**: results with no stored rules and no `pass_threshold` use each model's recorded `meets_threshold` in ranking, routing and the report alike, and the rules actually applied are echoed back.
 

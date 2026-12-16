@@ -380,15 +380,18 @@ def t_rank_eval_results(args: Dict[str, Any]) -> Dict[str, Any]:
         order = {"eligible": 0, "unknown": 1}.get(_status(r), 2)
         return (order, cpp is None, cpp if cpp is not None else 0, -r["pass_rate"])
 
-    ranked = [{**{k: r.get(k) for k in ("id", "model", "pass_rate", "meets_threshold", "cost_per_pass_usd",
-                                        "total_cost_usd", "median_latency_ms", "p95_latency_ms", "errors",
-                                        "rate_limited")},
-               "eligibility": _status(r),
-               "example_pass_rate": (core.results_evidence(results, r["id"]) or {}).get("example_pass_rate"),
-               "evidence_summary": core.describe_evidence(core.results_evidence(results, r["id"]))["summary"],
-               "eligibility_reasons": [x for x in ((r.get("eligibility") or {}).get("reasons") or [])
-                                       if x["outcome"] != "pass"]}
-              for r in sorted(rows, key=key)]
+    def entry(r: Dict[str, Any]) -> Dict[str, Any]:
+        evidence = core.results_evidence(results, r["id"])  # built once per row (v1 files rebuild it from records)
+        return {**{k: r.get(k) for k in ("id", "model", "pass_rate", "meets_threshold", "cost_per_pass_usd",
+                                         "total_cost_usd", "median_latency_ms", "p95_latency_ms", "errors",
+                                         "rate_limited")},
+                "eligibility": _status(r),
+                "example_pass_rate": (evidence or {}).get("example_pass_rate"),
+                "evidence_summary": core.describe_evidence(evidence)["summary"],
+                "eligibility_reasons": [x for x in ((r.get("eligibility") or {}).get("reasons") or [])
+                                        if x["outcome"] != "pass"]}
+
+    ranked = [entry(r) for r in sorted(rows, key=key)]
     return {"recommendation": rec, "ranked": ranked, "cascade": cascade, "dominated": dropped,
             "eligibility_rules": core.resolve_rules(results) or {},
             "data_protection": results.get("data_protection"),
