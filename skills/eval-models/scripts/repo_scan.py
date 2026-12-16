@@ -25,13 +25,14 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mf_core as core  # noqa: E402
 
 MAX_FILE_BYTES = 1_000_000
 MAX_FILES = 5_000
+MAX_VISITED = 200_000
 MAX_LOCATIONS = 20
 MAX_DRAFT_CHARS = 20_000
 MAX_EXAMPLES_CAP = 200
@@ -56,9 +57,14 @@ MANIFESTS = {"package.json", "requirements.txt", "requirements-dev.txt", "pyproj
 # --------------------------------------------------------------------------
 # Walking
 # --------------------------------------------------------------------------
-def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
-    """Yield (path, relative posix path) for readable text files under root."""
-    count = 0
+def walk(root: Path, stats: Dict[str, int],
+         wanted: Optional[Callable[[Path, str], bool]] = None) -> Iterator[Tuple[Path, str]]:
+    """Yield (path, relative posix path) for readable text files under root.
+
+    `wanted(path, rel)` selects the files the caller will read. Only those count towards MAX_FILES, so
+    folders full of images, docs or data cannot use up the limit before the source folders are reached.
+    MAX_VISITED bounds the walk itself on very large trees."""
+    count = visited = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames
                              if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
@@ -66,6 +72,10 @@ def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
             full = Path(dirpath) / name
             if full.is_symlink():
                 continue
+            visited += 1
+            if visited > MAX_VISITED:
+                stats["truncated"] = 1
+                return
             if SECRET_NAME_RE.search(name):
                 stats["skipped_secret_like"] = stats.get("skipped_secret_like", 0) + 1
                 continue
@@ -76,11 +86,14 @@ def walk(root: Path, stats: Dict[str, int]) -> Iterator[Tuple[Path, str]]:
             if size > MAX_FILE_BYTES:
                 stats["skipped_too_large"] = stats.get("skipped_too_large", 0) + 1
                 continue
+            rel = full.relative_to(root).as_posix()
+            if wanted is not None and not wanted(full, rel):
+                continue
             count += 1
             if count > MAX_FILES:
                 stats["truncated"] = 1
                 return
-            yield full, full.relative_to(root).as_posix()
+            yield full, rel
 
 
 def read_text(path: Path, stats: Dict[str, int]) -> Optional[str]:
@@ -155,6 +168,20 @@ def _add(store: Dict[str, Dict[str, Any]], key: str, location: str, kind: Option
     return entry
 
 
+def _notebook_line(line: str) -> str:
+    """A notebook stores each source line as a JSON string ('    "import openai\\n",'). Return the
+    decoded text so imports and quoted model IDs match as they do in a .py file; other lines unchanged."""
+    raw = line.strip().rstrip(",")
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError:
+            return line
+        if isinstance(decoded, str):
+            return decoded.rstrip("\n")
+    return line
+
+
 def audit_models(root: Path) -> Dict[str, Any]:
     """Inventory model IDs (string literals) and AI SDKs in a repository."""
     root = Path(root).resolve()
@@ -162,18 +189,19 @@ def audit_models(root: Path) -> Dict[str, Any]:
     models: Dict[str, Dict[str, Any]] = {}
     sdks: Dict[str, Dict[str, Any]] = {}
     scanned = 0
-    for path, rel in walk(root, stats):
+    for path, rel in walk(root, stats, lambda p, _rel: p.suffix.lower() in CODE_EXTS or p.name in MANIFESTS):
         is_manifest = path.name in MANIFESTS
-        if path.suffix.lower() not in CODE_EXTS and not is_manifest:
-            continue
         text = read_text(path, stats)
         if text is None:
             continue
         scanned += 1
         lines = text.splitlines()
+        is_notebook = path.suffix.lower() == ".ipynb"
         for lineno, line in enumerate(lines, 1):
             if len(line) > 5_000:
                 continue
+            if is_notebook:
+                line = _notebook_line(line)
             loc = f"{rel}:{lineno}"
             for m in MODEL_RE.finditer(line):
                 model_id = m.group(0)[1:-1]  # exact literal, including any route/vendor prefix
@@ -344,9 +372,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
             draft["reference_output"] = reference
         drafts.append(draft)
 
-    for path, rel in walk(root, stats):
-        if not _is_prompt_source(rel):
-            continue
+    for path, rel in walk(root, stats, lambda _p, r: _is_prompt_source(r)):
         text = read_text(path, stats)
         if text is None:
             continue
