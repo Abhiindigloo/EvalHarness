@@ -556,7 +556,30 @@ class RepoScanTest(unittest.TestCase):
         (self.repo / "cut.ipynb").write_text(
             '{"cells": [{"cell_type": "code", "source": [\n  "from openai import OpenAI\\n",\n  "x = 1"\n')
         sdks = {s["name"]: s for s in scan.audit_models(self.repo)["sdks"]}
-        self.assertIn("python import", sdks["openai"]["found_as"])
+        self.assertIn("cut.ipynb:2", sdks["openai"]["locations"])   # app/llm.py imports openai too
+
+    def test_unreadable_notebook_skips_markdown_and_outputs(self):
+        (self.repo / "cut.ipynb").write_text("\n".join([
+            '{"cells": [', ' {', '  "cell_type": "markdown",', '  "source": [',
+            '   "from anthropic import Anthropic\\n",', '   "Try \\"grok-4\\" too."', '  ]', ' },',
+            ' {', '  "cell_type": "code",', '  "outputs": [', '   {"text": [',
+            '    "import cohere\\n"', '   ]}', '  ],', '  "source": [',
+            '   "import mistralai\\n",', '   "MODEL = \\"gpt-4o\\""', '']))
+        audit = scan.audit_models(self.repo)
+        located = lambda items: {i.get("name") or i["id"] for i in items
+                                 if any(l.startswith("cut.ipynb:") for l in i["locations"])}
+        self.assertEqual(located(audit["sdks"]), {"mistralai"})
+        self.assertEqual(located(audit["models"]), {"gpt-4o"})
+
+    def test_unreadable_notebook_line_with_long_whitespace_is_fast(self):
+        started = time.monotonic()
+        scan._raw_notebook_lines('"x"' + " " * 200_000 + "]")
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_line_numbers_ignore_unusual_line_breaks(self):
+        (self.repo / "app" / "paged.py").write_text('A = 1\x0cB = 2\u2028C = 3\nMODEL = "gpt-4.1-mini"\n')
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertIn("app/paged.py:2", models["gpt-4.1-mini"]["locations"])
 
     def test_notebooks_are_read_as_code(self):
         cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
