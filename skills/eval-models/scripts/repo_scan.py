@@ -245,17 +245,29 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
     return lines
 
 
-_JSON_STRING_ENTRY_RE = re.compile(r'\s*(".*")\s*,?\s*')
+def _file_lines(text: str) -> List[str]:
+    """The file's lines as an editor numbers them: split on "\\n" only (a "\\r" before it is dropped).
+    `str.splitlines` also breaks on form feeds and Unicode separators, which would shift every later
+    line number."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+_NOTEBOOK_KEY_RE = re.compile(r'(?<!\\)"(cell_type|outputs|source)"\s*:\s*(?:"(\w+)")?')
 
 
 def _raw_notebook_line(line: str) -> str:
     """One line of an unparsed .ipynb as code text. A line holding a single JSON string (how a notebook
     stores each source line) is decoded, so an import starts the line as it does in the code; any other
     line is kept, with JSON's escaped quotes undone."""
-    entry = _JSON_STRING_ENTRY_RE.fullmatch(line)
-    if entry:
+    entry = line.strip()
+    if entry.endswith(","):
+        entry = entry[:-1].rstrip()
+    if len(entry) >= 2 and entry.startswith('"') and entry.endswith('"'):
         try:
-            decoded = json.loads(entry.group(1))
+            decoded = json.loads(entry)
         except ValueError:
             decoded = None
         if isinstance(decoded, str):
@@ -265,8 +277,22 @@ def _raw_notebook_line(line: str) -> str:
 
 def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
     """Fallback for a .ipynb that cannot be parsed (merge conflict, cut-off save, old format): scan its
-    lines where they sit rather than leave the file out."""
-    return [(n, _raw_notebook_line(line)) for n, line in enumerate(text.splitlines(), 1)]
+    lines where they sit rather than leave the file out.
+
+    As in a notebook that parses, markdown cells and cell outputs are left out. The cell and the part of
+    it a line belongs to are taken from the last `cell_type`, `outputs` and `source` keys seen; until
+    one is seen, the line is scanned."""
+    kind = part = ""
+    lines: List[Tuple[int, str]] = []
+    for number, line in enumerate(_file_lines(text), 1):
+        for key in _NOTEBOOK_KEY_RE.finditer(line):
+            if key.group(1) == "cell_type":
+                kind, part = key.group(2) or "", ""
+            else:
+                part = key.group(1)
+        skipped = kind in ("markdown", "raw") or part == "outputs"
+        lines.append((number, "" if skipped else _raw_notebook_line(line)))
+    return lines
 
 
 def audit_models(root: Path) -> Dict[str, Any]:
@@ -282,7 +308,7 @@ def audit_models(root: Path) -> Dict[str, Any]:
         if text is None:
             continue
         scanned += 1
-        lines: List[Tuple[int, str]] = list(enumerate(text.splitlines(), 1))
+        lines: List[Tuple[int, str]] = list(enumerate(_file_lines(text), 1))
         if path.suffix.lower() == ".ipynb":
             code_lines = _notebook_code_lines(text)
             lines = _raw_notebook_lines(text) if code_lines is None else code_lines
@@ -467,7 +493,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
         stem = path.name.split(".")[0]
         ext = path.suffix.lower()
         if ext == ".jsonl":
-            for lineno, line in enumerate(text.splitlines(), 1):
+            for lineno, line in enumerate(_file_lines(text), 1):
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
