@@ -324,6 +324,35 @@ class EndToEndTest(unittest.TestCase):
             self.assertTrue(hard["escalated"])
             self.assertIn("not valid JSON", hard["attempts"][0]["reason"])
 
+    def test_retirement_rule_end_to_end(self):
+        with MockServer() as srv:
+            cfg = json.loads(self._config(srv.url).read_text())
+            cfg["candidates"] = cfg["candidates"][:2]
+            lc = lambda day: {"retires_on": day, "source": "https://example.com/deprecations", "checked": "2026-12-01"}
+            cfg["candidates"][0]["lifecycle"] = lc("2099-01-01")   # strong: far away
+            cfg["candidates"][1]["lifecycle"] = lc("2000-01-01")   # cheap: already retired
+            cfg["eligibility"] = {"min_pass_rate": 0.5, "min_days_before_retirement": 90}
+            path = self.tmp / "retire.json"
+            path.write_text(json.dumps(cfg))
+            out = self.tmp / "retire"
+            self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
+            results = json.loads((out / "results.json").read_text())
+            rows = {r["id"]: r for r in results["summary"]}
+            self.assertEqual(rows["strong"]["lifecycle"]["retires_on"], "2099-01-01")
+            self.assertEqual({k: r["eligibility"]["status"] for k, r in rows.items()},
+                             {"strong": "eligible", "cheap": "ineligible"})
+            self.assertEqual(results["recommendation"]["cheapest_passing"], "strong")
+            # The run's date is stored with the rule, so a later re-rank gives the same verdict.
+            stamped = results["eligibility_rules"]["as_of"]
+            self.assertEqual(stamped, results["started_utc"][:10])
+            self.assertEqual(core.resolve_rules(results)["as_of"], stamped)
+            self.assertIn(f"at least 90 days before retirement (as of {stamped})", (out / "summary.md").read_text())
+            # An explicit as_of is kept as given.
+            self.assertEqual(evalmod.stamp_retirement_date({"min_days_before_retirement": 1, "as_of": "2026-01-02"},
+                                                           "2026-12-16T00:00:00Z")["as_of"], "2026-01-02")
+            self.assertEqual(evalmod.stamp_retirement_date({"min_pass_rate": 0.5}, "2026-12-16T00:00:00Z"),
+                             {"min_pass_rate": 0.5})
+
     def test_retry_redirect_and_dry_run(self):
         with MockServer() as srv:
             settings = core.Settings(max_output_tokens=50, timeout_s=5)
@@ -749,6 +778,17 @@ class PackagingTest(unittest.TestCase):
             desc = re.search(r"(?m)^description: (.+)$", front.group(1))
             self.assertTrue(desc and 50 < len(desc.group(1)) <= 1024, f"{skill.name} description length")
             self.assertLess(len(text.splitlines()), 500)
+
+    def test_every_skill_is_listed(self):
+        # A skill missing from these files is invisible to Codex, Gemini CLI or README readers.
+        names = sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+        for doc in ("AGENTS.md", "GEMINI.md", "README.md", "PRIVACY.md", "DATA-PROTECTION.md"):
+            text = (ROOT / doc).read_text()
+            for name in names:
+                self.assertIn(name, text, f"{name} missing from {doc}")
+        for doc in ("AGENTS.md", "GEMINI.md"):
+            for name in names:
+                self.assertIn(f"skills/{name}/SKILL.md", (ROOT / doc).read_text(), f"{name} link missing from {doc}")
 
     def test_manifests_consistent(self):
         versions = set()

@@ -13,6 +13,7 @@ Step 2b of 1.4.0: model retirement as an eligibility rule.
 
 - **`lifecycle` on candidates**: optional `{retires_on, source, checked}` from the provider's official deprecations page. Stored in each `results.json` summary row. Never looked up automatically.
 - **`min_days_before_retirement` rule** (optional `as_of`): a model retiring sooner, or already retired, is `ineligible`; no verified date is `unknown`, never eligible. Ranking, recommendation and routing pick it up through the shared evaluator.
+- **Saved verdicts don't drift**: without `as_of`, `eval_models.py` judges the rule on the run's date and stores that date with the rules, so re-ranking an old results.json gives the same verdict. `summary.md` lists the rule in its Eligibility line.
 
 Step 2 of 1.4.0: shared eligibility evaluator.
 
@@ -25,6 +26,10 @@ Step 3 of 1.4.0: coverage and evidence report.
 - **New MCP tool `modelfinder_evidence_report`**: for a finished eval run (v1 or v2 results), shows how much evidence backs each model: unique examples vs configured repeats vs completed attempts, pass / fail / mixed / no-data examples, errors and missing cost / usage / latency, per-tag figures, and the eligibility verdict with every rule's reason. It accepts optional `eligibility` rules and a `candidates` filter, and adds file-level notes (v1 limits, missing records, small samples).
 - **Ranking shows evidence too**: each ranked model carries `evidence_summary` and `example_pass_rate`, and the markdown table has an Evidence column.
 - **One fallback everywhere**: results with no stored rules and no `pass_threshold` use each model's recorded `meets_threshold` in ranking, routing and the report alike, and the rules actually applied are echoed back.
+
+New skill: migrate-model.
+
+- **`migrate-model`** plans a move off a model that is being retired or deprecated: it locates the model ID with the audit (a starting point: it pages results and caps locations, so the skill also asks for a direct search and runtime configuration), records retirement dates as `lifecycle` only from an official notice (never looked up or guessed; a remembered date stays a planning note), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and plans routing from the replacements only, re-checked as of the planned switch date. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
 
 ## 1.3.7 (2026-11-04)
 
