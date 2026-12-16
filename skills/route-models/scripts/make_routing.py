@@ -3,7 +3,7 @@
 
 Usage:
   python3 make_routing.py --results results.json --out routing/ \
-      [--guards guards.json] [--chain id1,id2] [--include-unknown-cost]
+      [--guards guards.json] [--chain id1,id2] [--include-unknown-cost] [--eligibility rules.json]
 
 Writes to --out:
   routing.json         chain + settings + guards (no secrets, env var names only)
@@ -51,10 +51,10 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
         if unknown:
             raise core.ConfigError(f"--chain names ids not in results: {unknown}")
         return manual, []
-    passing = [r for r in rows.values() if r.get("meets_threshold")]
-    priced = sorted((r for r in passing if r.get("cost_known")),
-                    key=lambda r: (r["cost_per_pass_usd"] if r.get("cost_per_pass_usd") is not None
-                                   else float("inf"), -r["pass_rate"]))
+    passing = [r for r in rows.values() if core.row_is_eligible(r)]
+    # Only models with a cost per passing attempt can be placed by it; the rest count as unknown cost.
+    has_cost = lambda r: bool(r.get("cost_known")) and r.get("cost_per_pass_usd") is not None
+    priced = sorted((r for r in passing if has_cost(r)), key=lambda r: (r["cost_per_pass_usd"], -r["pass_rate"]))
     chain: List[str] = []
     dropped: List[str] = []
     best_rate = -1.0
@@ -65,9 +65,9 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
         else:
             dropped.append(row["id"])
     if include_unknown:
-        chain += [r["id"] for r in passing if not r.get("cost_known")]
+        chain += [r["id"] for r in passing if not has_cost(r)]
     if not chain:
-        raise core.ConfigError("No candidate met the threshold with a known cost. Re-run the eval, "
+        raise core.ConfigError("No eligible candidate with a known cost. Re-run the eval, relax the eligibility rules, "
                                "add verified prices, pass --include-unknown-cost, or set --chain.")
     return chain, dropped
 
@@ -89,6 +89,9 @@ def litellm_yaml(chain: List[core.Candidate], timeout_s: float) -> str:
             lines.append(f"      api_key: {_q('os.environ/' + cand.api_key_env)}")
         if cand.provider == "openai_compatible":
             lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
+        elif cand.provider == "openai" and cand.base_url != core.DEFAULT_BASE_URLS["openai"]:
+            # base_url is stored without /v1 (validate_base_url); the OpenAI client expects api_base with it.
+            lines.append(f"      api_base: {_q(cand.base_url + '/v1')}")
         elif cand.base_url != core.DEFAULT_BASE_URLS[cand.provider]:
             lines.append(f"      api_base: {_q(cand.base_url)}")
     lines += ["litellm_settings:", "  num_retries: 2", f"  request_timeout: {int(timeout_s)}"]
@@ -103,10 +106,13 @@ PII_POLICIES = ("block", "warn", "off")
 
 def build_routing(results: Any, guard_checks: Optional[List[Any]] = None,
                   manual: Optional[List[str]] = None, include_unknown: bool = False,
-                  pii_policy: str = "warn") -> Tuple[Dict[str, Any], List[core.Candidate], str]:
-    """Return (routing.json object, chain candidates, LiteLLM YAML). Used by the CLI and MCP server."""
-    if not isinstance(results, dict) or results.get("schema") != "model-finder-eval/1":
-        raise core.ConfigError("results must be a results.json object written by eval_models.py.")
+                  pii_policy: str = "warn", eligibility: Optional[Dict[str, Any]] = None,
+                  ) -> Tuple[Dict[str, Any], List[core.Candidate], str]:
+    """Return (routing.json object, chain candidates, LiteLLM YAML). Used by the CLI and MCP server.
+    `eligibility` re-applies different eligibility rules; by default the verdicts stored in the
+    results are used (v1 files: the pass threshold)."""
+    core.results_schema_version(results)  # accepts version 1 and 2 results files
+    results = core.with_eligibility(results, eligibility)
     if pii_policy not in PII_POLICIES:
         raise core.ConfigError(f"pii_policy must be one of {', '.join(PII_POLICIES)}.")
     cands_raw = results.get("candidates")
@@ -153,6 +159,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--include-unknown-cost", action="store_true")
     parser.add_argument("--pii-policy", choices=PII_POLICIES, default="warn",
                         help="router behaviour when a prompt contains detected personal data or secrets")
+    parser.add_argument("--eligibility", type=Path,
+                        help="JSON file of eligibility rules to apply instead of those stored in the results")
     args = parser.parse_args(argv)
 
     try:
@@ -162,8 +170,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             graw = json.loads(args.guards.read_text(encoding="utf-8"))
             guard_checks = (graw or {}).get("checks") or []
         manual = [x.strip() for x in args.chain.split(",") if x.strip()] if args.chain else None
+        rules = json.loads(args.eligibility.read_text(encoding="utf-8")) if args.eligibility else None
+        if args.eligibility and rules is None:
+            raise core.ConfigError(f"{args.eligibility}: must hold a JSON object of eligibility rules, not null.")
         routing, chain, yaml_text = build_routing(results, guard_checks, manual,
-                                                  args.include_unknown_cost, args.pii_policy)
+                                                  args.include_unknown_cost, args.pii_policy, rules)
     except (core.ConfigError, OSError, json.JSONDecodeError, KeyError) as exc:
         print(f"Input error: {exc}", file=sys.stderr)
         return 2

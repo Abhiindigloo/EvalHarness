@@ -42,7 +42,8 @@ routemod = _load("make_routing", SKILLS / "route-models/scripts/make_routing.py"
 FAKE_SECRET = "sk-ant-" + "Z" * 30
 EXPECTED_TOOLS = {"modelfinder_" + n for n in (
     "audit_models", "draft_eval_examples", "create_eval_config", "validate_eval_config", "check_output",
-    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data")}
+    "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data",
+    "evidence_report")}
 
 
 def make_repo(base: Path) -> Path:
@@ -377,10 +378,92 @@ class McpProtocolTest(unittest.TestCase):
             keyed = dict(cfg, candidates=[dict(cand, api_key="sk-123")])
             self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": keyed}))["valid"])
 
+            tagged = result_json(c.call("modelfinder_create_eval_config", {
+                "candidates": [cand], "examples": [{"id": "e1", "input": "Classify: refund", "tags": ["billing", "en"],
+                                                    "checks": [{"type": "contains", "value": "refund"}]}]}))
+            self.assertTrue(tagged["valid"], tagged.get("error"))
+            self.assertEqual(tagged["config"]["examples"][0]["tags"], ["billing", "en"])
+            dup = result_json(c.call("modelfinder_create_eval_config", {  # 9 raw tags, 2 distinct: valid
+                "candidates": [cand], "examples": [{"input": "x", "tags": ["a", "b"] * 4 + ["a"],
+                                                    "checks": [{"type": "contains", "value": "x"}]}]}))
+            self.assertTrue(dup["valid"], dup.get("error"))
+            ruled = result_json(c.call("modelfinder_create_eval_config", {
+                "candidates": [cand], "examples": tagged["config"]["examples"],
+                "eligibility": {"min_tag_pass_rate": {"billing": 0.9}, "require": ["cost"]}}))
+            self.assertTrue(ruled["valid"], ruled.get("error"))
+            self.assertEqual(ruled["config"]["eligibility"]["require"], ["cost"])
+            bad_rules = dict(ruled["config"], eligibility={"min_pass_rate": "high"})
+            self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_rules}))["valid"])
+            bad_tags = dict(tagged["config"], examples=[dict(tagged["config"]["examples"][0], tags=["Billing"])])
+            self.assertFalse(result_json(c.call("modelfinder_validate_eval_config", {"config": bad_tags}))["valid"])
+
             ranked = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results()}))
             self.assertEqual(ranked["recommendation"]["cheapest_passing"], "small")
             self.assertEqual(ranked["cascade"], ["small", "big"])
             self.assertEqual(ranked["dominated"], ["mid"])
+            # Version 2 results files are accepted the same way; unknown schemas are refused.
+            v2 = dict(sample_results(), schema="model-finder-eval/2", schema_version=2)
+            self.assertEqual(result_json(c.call("modelfinder_rank_eval_results", {"results": v2}))["cascade"],
+                             ["small", "big"])
+            self.assertEqual(result_json(c.call("modelfinder_generate_routing", {"results": v2}))["chain"],
+                             ["small", "big"])
+            # Eligibility rules passed to the tools: a latency limit drops 'big' (p95 200 ms) from ranking and routing.
+            fast = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                         "eligibility": {"min_pass_rate": 0.8, "max_p95_ms": 150}}))
+            self.assertEqual({r["id"]: r["eligibility"] for r in fast["ranked"]},
+                             {"small": "ineligible", "big": "ineligible", "mid": "ineligible"})
+            self.assertIsNone(fast["recommendation"]["cheapest_passing"])
+            self.assertEqual(fast["eligibility_rules"], {"min_pass_rate": 0.8, "max_p95_ms": 150.0})
+            relaxed = result_json(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                            "eligibility": {"min_pass_rate": 0.9}}))
+            self.assertEqual(relaxed["recommendation"]["cheapest_passing"], "big")
+            self.assertEqual(result_json(c.call("modelfinder_generate_routing", {
+                "results": sample_results(), "eligibility": {"min_pass_rate": 0.9}}))["chain"], ["big"])
+            self.assertTrue(c.call("modelfinder_rank_eval_results", {"results": sample_results(),
+                                                                     "eligibility": {"min_pass_rate": 2}})["isError"])
+            # Evidence report: works on a summary-only v1 file, says what is unknown, agrees with ranking.
+            rep = result_json(c.call("modelfinder_evidence_report", {"results": sample_results()}))
+            # Summary-only v1: 10 calls but no example records, so the example count is unknown, not zero.
+            self.assertEqual((rep["schema_version"], rep["unique_examples"], rep["tags"], rep["fingerprints"]),
+                             (1, None, [], "unknown"))
+            self.assertTrue(any("No per-call records" in n for n in rep["notes"]))
+            self.assertEqual({x["id"]: x["eligibility"]["status"] for x in rep["candidates"]},
+                             {r["id"]: r["eligibility"] for r in ranked["ranked"]})
+            self.assertEqual(rep["candidates"][0]["evidence_summary"], "no per-example evidence in these results")
+            self.assertEqual((rep["eligibility_rules"], ranked["eligibility_rules"]), ({}, {}))
+            strict = result_json(c.call("modelfinder_evidence_report", {
+                "results": sample_results(), "candidates": ["small"], "eligibility": {"min_example_pass_rate": 0.5}}))
+            self.assertEqual([x["id"] for x in strict["candidates"]], ["small"])
+            self.assertEqual(strict["candidates"][0]["eligibility"]["status"], "unknown")
+            self.assertTrue(c.call("modelfinder_evidence_report", {"results": sample_results(),
+                                                                   "candidates": ["nope"]})["isError"])
+            throttled = sample_results()
+            throttled["summary"][0].update(rate_limited=3, calls=13)
+            limited = result_json(c.call("modelfinder_rank_eval_results", {"results": throttled}))
+            self.assertEqual({r["id"]: r["rate_limited"] for r in limited["ranked"]}["small"], 3)
+            self.assertIn("Rate-limited attempts (HTTP 429) were not scored", limited["caveat"])
+            self.assertIn("| Rate-limited |", c.call("modelfinder_rank_eval_results",
+                                                     {"results": throttled})["content"][0]["text"])
+            gap = {x["id"]: x for x in result_json(c.call("modelfinder_evidence_report",
+                                                          {"results": throttled}))["candidates"]}["small"]
+            self.assertEqual(gap["rate_limited_attempts"], 3)
+            self.assertIn("3 rate-limited attempts", gap["evidence_gaps"])
+            md = c.call("modelfinder_evidence_report", {"results": sample_results()})["content"][0]["text"]
+            self.assertIn("| Model | Eligible | Attempt pass rate |", md)
+            self.assertIn("unknown number of unique examples", md)
+            self.assertNotIn("0 unique examples", md)
+            # Every rule's reason is shown, passing ones included, so an eligible verdict is explained too.
+            self.assertIn("Eligibility reasons (every rule, passed or not):", md)
+            self.assertIn("big: eligible — pass_threshold pass", md)
+            # Summary-only file: the recorded error count is kept as a known gap.
+            errs = dict(sample_results(), summary=[dict(r, errors=3) if r["id"] == "small" else r
+                                                   for r in sample_results()["summary"]])
+            small = [x for x in result_json(c.call("modelfinder_evidence_report", {"results": errs}))["candidates"]
+                     if x["id"] == "small"][0]
+            self.assertEqual((small["errored_attempts"], small["evidence_gaps"]), (3, "3 errored attempts (counted as failures)"))
+            self.assertIn("evidence_summary", json.dumps(ranked["ranked"][0]))
+            unknown = c.call("modelfinder_rank_eval_results", {"results": dict(v2, schema="model-finder-eval/9")})
+            self.assertTrue(unknown["isError"])
 
             routing = result_json(c.call("modelfinder_generate_routing", {
                 "results": sample_results(), "pii_policy": "block",
@@ -513,12 +596,59 @@ class RepoScanTest(unittest.TestCase):
         self.assertFalse(audit["truncated"])
         self.assertIn("gpt-4o-mini", {m["id"] for m in audit["models"]})
 
+    def test_walk_limit_counts_directories(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = 20
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertEqual(stats.get("truncated"), 1)
+
+    def test_walk_limit_counts_each_directory_once(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        entries = 1 + sum(len(d) + len(f) for _p, d, f in os.walk(self.repo))
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = entries  # exactly enough when nothing is counted twice
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertNotIn("truncated", stats)
+
+    def test_notebook_locations_are_file_lines(self):
+        cells = [{"cell_type": "markdown", "source": ["# Title\n"]},
+                 {"cell_type": "code", "source": ["import os\n", 'MODEL = "gpt-4o"\n']}]
+        text = json.dumps({"cells": cells, "nbformat": 4}, indent=1)
+        (self.repo / "nb.ipynb").write_text(text)
+        expected = next(n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l)
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{expected}"])
+
+    def test_unreadable_notebook_is_still_scanned(self):
+        (self.repo / "conflict.ipynb").write_text(
+            '{"cells": [\n<<<<<<< HEAD\n  "MODEL = \\"gpt-4o\\"\\n",\n=======\n')
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], ["conflict.ipynb:3"])
+
     def test_notebooks_are_read_as_code(self):
-        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n']}
-        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell]}, indent=1))
+        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
+                "outputs": [{"text": ['printed "grok-4" here\n']}]}
+        single = {"cell_type": "code", "source": 'OTHER = "gpt-4.1"\n'}   # source as one string
+        prose = {"cell_type": "markdown", "source": ['We compared "o1" too.\n']}
+        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell, single, prose]}))  # compact, one line
+        (self.repo / "broken.ipynb").write_text('{"cells": [')
         audit = scan.audit_models(self.repo)
         models = {m["id"]: m for m in audit["models"]}
         self.assertIn("gpt-4o", models)
+        self.assertIn("gpt-4.1", models)
+        self.assertNotIn("grok-4", models)   # appears only in a cell's output
+        self.assertNotIn("o1", models)       # appears only in a markdown cell
         self.assertTrue(any(l.startswith("nb.ipynb:") for l in models["gpt-4o"]["locations"]))
         self.assertIn("python import", {s["name"]: s for s in audit["sdks"]}["openai"]["found_as"])
 

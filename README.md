@@ -25,6 +25,8 @@
 <p align="center">
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#see-it">See it</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-140">What's new</a> &nbsp;·&nbsp;
   <a href="#mcp-tools">MCP tools</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
@@ -34,7 +36,7 @@
 <!-- mcp-name: co.indigloo/model-finder -->
 
 > [!NOTE]
-> **Runs locally.** Model Finder is a set of four Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+> **Runs locally.** Model Finder is a set of five Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
 
 ## How it works
 
@@ -45,9 +47,10 @@ flowchart LR
     C --> D["Rank<br/><sub>cost per passing answer</sub>"]
     D --> E["Route<br/><sub>cheapest first, escalate on failure</sub>"]
     F["Size<br/><sub>weights + KV cache vs your GPU</sub>"] -.-> C
+    G["Migrate<br/><sub>retiring model → tested replacement</sub>"] -.-> A
     classDef step fill:#f3f0e8,stroke:#1c1b19,color:#1c1b19;
     classDef pick fill:#f3f0e8,stroke:#cd462a,color:#cd462a;
-    class A,B,C,E,F step;
+    class A,B,C,E,F,G step;
     class D pick;
 ```
 
@@ -57,8 +60,34 @@ flowchart LR
 | `eval-models` | Runs your examples against shortlisted models and measures pass rate, latency, and billed cost with your own keys. |
 | `route-models` | Builds a cheapest-first routing setup: a standalone router with quality guards plus a LiteLLM config. |
 | `size-local-model` | Estimates memory for weights and KV cache and compares it with your hardware. |
+| `migrate-model` | Plans a move off a retiring model: finds where it's used, tests replacements on your examples with a retirement-window rule, and plans the switch. |
 
 Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](DATA-PROTECTION.md) for how this maps to India's DPDP Act.
+
+## See it
+
+<table>
+  <tr>
+    <td><img alt="Rank: four candidate models ordered by cost per passing answer; the cheapest one meeting the 90% threshold is highlighted" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/1-rank.png"></td>
+    <td><img alt="Audit: model IDs found in a sample repository with file and line locations and hard-coded IDs flagged" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/2-audit.png"></td>
+  </tr>
+  <tr>
+    <td><img alt="Evaluate: an eval config with examples, checks and candidates, validated before any paid call" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/3-evaluate.png"></td>
+    <td><img alt="Route: a cheapest-first chain with quality guards, and the LiteLLM fallback config generated from it" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/gallery/4-route.png"></td>
+  </tr>
+</table>
+
+<sub>Illustrative: synthetic candidates and costs, run through Model Finder 1.4.0's own tools; the audit scans the sample repository in <code>evaluations/fixture-repo</code>. Not a provider benchmark.</sub>
+
+## What's new in 1.4.0
+
+- **Your quality bar, explicitly**: `eligibility` rules in the eval config: attempt, example and per-tag pass rates, p50/p95 latency limits, required cost/usage/latency evidence, and a minimum number of days before a model retires. Each model comes out `eligible`, `ineligible` or `unknown`, with every reason listed. Missing evidence is never a pass.
+- **How much evidence backs a pick**: results record example tags and fingerprints; the new `modelfinder_evidence_report` tool shows unique examples vs repeats vs completed attempts, gaps and per-tag figures.
+- **Quota is not quality**: a final HTTP 429 is counted as rate-limited, not as a failure, in results, ranking and the evidence report.
+- **Retiring models**: the new `migrate-model` skill finds where a retiring model is used, tests replacements on your examples with a retirement-window rule, and plans the switch without making it.
+- **Stricter MCP inputs**: every tool call is checked against its declared input schema before any tool code runs.
+
+Full list in the [CHANGELOG](CHANGELOG.md).
 
 ## Install
 
@@ -139,7 +168,7 @@ Codex, Copilot CLI and Cursor start the server as `./mcp/server.py`, which relie
 
 ## MCP tools
 
-Ten read-only tools, so the same features work as tools in every supported IDE:
+Eleven read-only tools, so the same features work as tools in every supported IDE:
 
 | Tool | What it does |
 |---|---|
@@ -147,6 +176,7 @@ Ten read-only tools, so the same features work as tools in every supported IDE:
 | `modelfinder_draft_eval_examples` | Drafts eval examples from prompt files and fixtures, dropping anything with personal data or secrets |
 | `modelfinder_create_eval_config` · `modelfinder_validate_eval_config` | Builds and checks an eval config: call count, env var names, unpriced models, guard verdict |
 | `modelfinder_check_output` | Tests a reply against eval checks or routing guards |
+| `modelfinder_evidence_report` | How much evidence backs each result: examples vs repeats vs attempts, gaps, per-tag figures and eligibility reasons |
 | `modelfinder_rank_eval_results` | Ranks results by cost per passing answer, with the cost/reliability cascade |
 | `modelfinder_generate_routing` | Returns routing.json and a LiteLLM config from eval results |
 | `modelfinder_estimate_cost` | Monthly token cost and cost per accepted result |
@@ -171,6 +201,14 @@ python3 skills/eval-models/scripts/eval_models.py my-eval.json --out results
 python3 skills/route-models/scripts/make_routing.py --results results/results.json --guards guards.json --out routing
 python3 routing/router.py routing/routing.json "your prompt"
 ```
+
+**Set your own quality bar** (optional; without it, `pass_threshold` decides). In the eval config:
+
+```json
+"eligibility": {"min_pass_rate": 0.9, "min_tag_pass_rate": {"extraction": 0.95}, "max_p95_ms": 2000, "require": ["cost"]}
+```
+
+Re-rank or route saved results under different rules with `make_routing.py --eligibility rules.json`, or the `eligibility` argument of the rank, routing and evidence-report tools.
 
 **Size a local model:**
 
