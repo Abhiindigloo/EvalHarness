@@ -15,6 +15,7 @@
   <a href="https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness"><img alt="Glama" src="https://img.shields.io/badge/Glama-tool%20quality%20A-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://mcprush.com/to/model-finder-mcp?ref=badge"><img alt="Model Finder MCP on mcprush" src="https://mcprush.com/badge/model-finder-mcp/score.svg" height="20"></a>
   <a href="https://mcpnav.net/server/model-finder/"><img alt="Listed on MCPNav" src="https://mcpnav.net/badge/model-finder.svg" height="20"></a>
+  <a href="https://www.producthunt.com/products/model-finder-mcp"><img alt="Product Hunt" src="https://img.shields.io/badge/Product%20Hunt-launched-1c1b19?labelColor=f3f0e8"></a>
 </p>
 
 <p align="center">
@@ -229,7 +230,7 @@ End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, a
 
 [![Model Finder MCP server](https://mcprush.com/badge/model-finder-mcp/card.svg)](https://mcprush.com/to/model-finder-mcp?ref=badge)
 
-Also on [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
+Also on [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
 
 ## Sponsor
 
