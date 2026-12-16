@@ -31,6 +31,12 @@ New skill: migrate-model.
 
 - **`migrate-model`** plans a move off a model that is being retired or deprecated: it locates the model ID with the audit (a starting point: it pages results and caps locations, so the skill also asks for a direct search and runtime configuration), records retirement dates as `lifecycle` only from an official notice (never looked up or guessed; a remembered date stays a planning note), tests replacements on the user's own examples with `min_days_before_retirement` alongside their quality rules, reports each candidate as eligible, ineligible, unknown or untested, and plans routing from the replacements only, re-checked as of the planned switch date. It only advises: no code edits, no model switch, no deployment. The plugin now has five skills.
 
+Rate-limited attempts ([#27](https://github.com/Abhiindigloo/EvalHarness/issues/27)).
+
+- **Quota is not quality**: when a provider still answers HTTP 429 after the retries, the attempt is recorded with `error_kind: "rate_limited"` instead of as a plain error. It is not scored as a failure: it is left out of the pass rate and cost and counts as incomplete evidence, so eligibility comes out `unknown`, not `ineligible`, when those attempts could change the verdict.
+- **Counted separately**: `rate_limited` on each summary row, `rate_limited_attempts` in the evidence (also per tag), a Rate-limited column in `summary.md` and in `modelfinder_rank_eval_results`, a "Rate limits" section in `summary.md` with next steps, and a gap line in `modelfinder_evidence_report`.
+- **Compatibility**: version 1 results have no `error_kind`, so their errors still count as failures. Runs without rate limits give the same numbers as before. Quota-aware ranking and requests-per-day limits are not modelled.
+
 ## 1.3.7 (2026-11-04)
 
 Prompt-injection labels, sponsorship links, and a CI fix.
