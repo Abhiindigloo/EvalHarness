@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -76,6 +77,18 @@ class MockProvider(BaseHTTPRequestHandler):
                 MockProvider.flaky_hits += 1
                 if MockProvider.flaky_hits == 1:
                     return self._send(429, {"error": "slow down"}, {"Retry-After": "0"})
+            if model == "wait1":
+                MockProvider.flaky_hits += 1
+                if MockProvider.flaky_hits == 1:
+                    return self._send(429, {"error": "slow down"}, {"Retry-After": "1"})
+            if model == "slow":
+                time.sleep(1.5)
+                try:
+                    return self._send(200, {"choices": []})
+                except OSError:
+                    return None  # the client gave up, as the test intends
+            if model == "listjson":
+                return self._send(200, ["not", "an", "object"])
             text = BAD if (model == "cheap" and "hard" in prompt) else GOOD
             cached = 40 if model == "strong" else 0
             return self._send(200, {
@@ -450,6 +463,54 @@ class PackagingTest(unittest.TestCase):
         for rel in (".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json",
                     ".agents/plugins/marketplace.json"):
             self.assertEqual(json.loads((ROOT / rel).read_text())["plugins"][0]["name"], "model-finder")
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """Regressions for defects found in the repository review."""
+
+    def setUp(self):
+        MockProvider.flaky_hits = 0
+        os.environ["MF_TEST_KEY"] = SECRET
+
+    def _cand(self, url: str, model: str):
+        return core.validate_candidate({"id": model, "provider": "openai_compatible", "model": model,
+                                        "base_url": url, "api_key_env": "MF_TEST_KEY"}, 0)
+
+    def test_base_url_version_suffix_is_dropped(self):
+        for given in ("https://api.example.com/v1", "https://api.example.com/v1/",
+                      "https://api.example.com/v1beta"):
+            self.assertEqual(core.validate_base_url(given), "https://api.example.com", given)
+        self.assertEqual(core.validate_base_url("https://api.example.com/openai/v1"),
+                         "https://api.example.com/openai")
+        self.assertEqual(core.validate_base_url("https://api.example.com/v10"), "https://api.example.com/v10")
+
+    def test_scrub_redacts_before_truncating(self):
+        text = "x" * 490 + SECRET + " tail"
+        out = core._scrub(text, SECRET)
+        self.assertLessEqual(len(out), 500)
+        self.assertNotIn(SECRET[:8], out)
+
+    def test_timeout_and_bad_json_are_model_call_errors(self):
+        with MockServer() as srv:
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "slow"), "hi", core.Settings(max_output_tokens=50, timeout_s=0.3))
+            self.assertIn("Network error", str(ctx.exception))
+            with self.assertRaises(core.ModelCallError) as ctx:
+                core.call_model(self._cand(srv.url, "listjson"), "hi", core.Settings(max_output_tokens=50, timeout_s=5))
+            self.assertIn("not an object", str(ctx.exception))
+
+    def test_latency_excludes_retry_wait(self):
+        with MockServer() as srv:
+            result = core.call_model(self._cand(srv.url, "wait1"), "hi",
+                                     core.Settings(max_output_tokens=50, timeout_s=5))
+        self.assertEqual(result.retries, 1)
+        self.assertLess(result.latency_ms, 900)
+
+    def test_email_scan_is_not_quadratic(self):
+        started = time.perf_counter()
+        self.assertEqual(core.detect_sensitive("a." * 40000), {})
+        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertEqual(core.detect_sensitive("write to " + "n" * 60 + "@example.com"), {"email": 1})
 
 
 if __name__ == "__main__":
