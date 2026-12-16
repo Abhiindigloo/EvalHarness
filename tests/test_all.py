@@ -537,6 +537,19 @@ class EligibilityTest(unittest.TestCase):
     def test_retirement_missing_date_is_unknown_and_failure_wins(self):
         self.assertEqual(self.retirement(None, lifecycle=False)["status"], "unknown")
 
+    def test_retirement_dated_row_needs_evidence_too(self):
+        # A results row is not validated when read: a date without its source and check date, or in a
+        # looser format than the config accepts, is not verified and must not pass.
+        src = "https://example.com/deprecations"
+        for partial in ({"retires_on": "2099-01-01"}, {"retires_on": "2099-01-01", "source": src},
+                        {"retires_on": "2099-01-01", "checked": "2026-12-15"},
+                        {"retires_on": "20990101", "source": src, "checked": "2026-12-15"},
+                        {"retires_on": "2099-01-01", "source": src, "checked": "2026-12-15", "extra": 1},
+                        "2099-01-01"):
+            row = dict(self.row(), lifecycle=partial)
+            v = self.verdict({"min_days_before_retirement": 90, "as_of": "2026-12-15"}, row=row)
+            self.assertEqual(v["status"], "unknown", partial)
+
     def test_retirement_none_announced_passes_when_verified(self):
         none = self.retirement(None)
         self.assertEqual(none["status"], "eligible")
