@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import statistics
 import math
 import os
 import re
@@ -508,6 +509,27 @@ def validate_eligibility(raw: Any, where: str = "eligibility", pass_threshold: A
 
 
 QUALITY_RULES = ("min_pass_rate", "min_example_pass_rate", "min_tag_pass_rate")
+LATENCY_FIELDS = {"max_p95_ms": ("p95_latency_ms", "p95"), "max_median_ms": ("median_latency_ms", "median")}
+
+
+def percentile(values: List[float], pct: float) -> Optional[float]:
+    """Nearest-rank percentile (the eval script's p95)."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(pct * len(ordered)) - 1)]
+
+
+def latency_bounds(latencies: List[float], errored: int) -> Optional[Dict[str, List[Optional[float]]]]:
+    """Lowest and highest possible median and p95 when errored attempts (timeouts included) have no latency:
+    counted as 0 ms for the low bound and as unbounded for the high bound (None). None when nothing errored."""
+    if not errored or not latencies:
+        return None
+    inf = float("inf")
+    low, high = latencies + [0.0] * errored, latencies + [inf] * errored
+    finite = lambda v: None if v is None or v == inf else float(v)
+    return {"median": [finite(statistics.median(low)), finite(statistics.median(high))],
+            "p95": [finite(percentile(low, 0.95)), finite(percentile(high, 0.95))]}
 
 
 def with_pass_floor(rules: Dict[str, Any], pass_threshold: Any) -> Dict[str, Any]:
@@ -611,19 +633,28 @@ def evaluate_eligibility(row: Dict[str, Any], rules: Dict[str, Any], evidence: O
         low, high = _example_rate_bounds(ids, evidence) if evidence else (None, None)
         reasons.append(_rate_check(rule, minimum, low, high, f"{tag!r} example pass rate"))
     missing = (evidence or {}).get("missing_measurements") or {}
-    for key, field in (("max_p95_ms", "p95_latency_ms"), ("max_median_ms", "median_latency_ms")):
+    for key, (field, stat) in LATENCY_FIELDS.items():
         if key not in rules:
             continue
         value = row.get(field)
         unfinished = (evidence or {}).get("incomplete_attempts") or 0
         errored = (evidence or {}).get("errored_attempts") or row.get("errors") or 0
-        if value is None or missing.get("latency") or unfinished or errored:
+        bounds = (row.get("latency_bounds_ms") or {}).get(stat) if errored else None
+        if value is not None and not missing.get("latency") and not unfinished and errored and bounds:
+            # Errored attempts (timeouts included) have no latency: judge the range they allow.
+            low, high = bounds
+            limit = rules[key]
+            span = f"{stat} latency between {low:,.0f} ms and " + (f"{high:,.0f} ms" if high is not None else "unbounded")
+            detail = f"{span} ({errored} errored attempts have no latency), limit {limit:,.0f} ms"
+            outcome = ("fail" if low is not None and low > limit
+                       else "pass" if high is not None and high <= limit else "unknown")
+            reasons.append({"rule": key, "outcome": outcome, "detail": detail})
+        elif value is None or missing.get("latency") or unfinished or errored:
             # A percentile can move either way when more attempts arrive, so no verdict until all are in.
-            # Errored attempts (timeouts included) have no latency, so the percentile of the rest may be too low.
             gap = (f"{missing['latency']} attempts have no latency" if missing.get("latency")
                    else f"{unfinished} scheduled attempts not completed" if unfinished
-                   else f"{errored} errored attempts (such as timeouts) have no latency, so the percentile may be too low"
-                   if errored else "no latency measured")
+                   else f"{errored} errored attempts (such as timeouts) have no latency and these results "
+                        "carry no latency range" if errored else "no latency measured")
             reasons.append({"rule": key, "outcome": "unknown", "detail": gap})
         else:
             ok = value <= rules[key]
@@ -666,7 +697,8 @@ def resolve_rules(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = Non
     if rules is not None:
         return validate_eligibility(rules, pass_threshold=threshold)
     if results.get("eligibility_rules"):
-        return validate_eligibility(results["eligibility_rules"], "eligibility_rules", pass_threshold=threshold)
+        # Stored rules are already final (the eval script added any floor when it ran).
+        return validate_eligibility(results["eligibility_rules"], "eligibility_rules")
     if isinstance(results.get("pass_threshold"), (int, float)) and not isinstance(results.get("pass_threshold"), bool):
         return default_eligibility(results["pass_threshold"])
     return None

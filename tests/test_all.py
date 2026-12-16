@@ -455,6 +455,10 @@ class EvidenceTest(unittest.TestCase):
         both = [dict(ex, tags=["a"]), dict(ex, id="f")]
         for tag in ("a", "untagged"):
             evalmod.parse_config(dict(base, examples=both, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
+        implicit = evalmod.parse_config(dict(base, examples=both, eligibility={"max_p95_ms": 2000}))
+        self.assertEqual(implicit["eligibility"], {"max_p95_ms": 2000.0})  # the 1.0 default is not a floor
+        explicit = evalmod.parse_config(dict(base, examples=both, pass_threshold=0.8, eligibility={"max_p95_ms": 2000}))
+        self.assertEqual(explicit["eligibility"], {"min_pass_rate": 0.8, "max_p95_ms": 2000.0})
         for examples, tag in ((both, "typo"), ([dict(ex, tags=["a"])], "untagged")):
             with self.assertRaises(core.ConfigError, msg=tag):
                 evalmod.parse_config(dict(base, examples=examples, eligibility={"min_tag_pass_rate": {tag: 0.9}}))
@@ -676,12 +680,30 @@ class EligibilityTest(unittest.TestCase):
                                 "median_latency_ms": 5.0}]}
         self.assertEqual(core.apply_eligibility(results, {"max_p95_ms": 2000})["m"]["status"], "ineligible")
 
-    def test_errored_attempts_make_latency_unknown(self):
+    def test_errored_attempts_bound_latency(self):
         ev = self.evidence({"a": "pass", "b": "pass", "c": "mixed"}, {"a": 2, "b": 2, "c": 2})
         ev["errored_attempts"] = 1  # e.g. a 60 s timeout, which has no latency
+        # Without a stored range the limit cannot be judged.
         v = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1), evidence=ev)
         self.assertEqual(v["status"], "unknown")
         self.assertIn("errored attempts", v["reasons"][0]["detail"])
+        # 99 fast successes and one error: p95 stays within the limit whatever the error took.
+        fast = core.latency_bounds([100.0] * 99, 1)
+        self.assertEqual(fast["p95"], [100.0, 100.0])
+        ok = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, latency_bounds_ms=fast), evidence=ev)
+        self.assertEqual(ok["status"], "eligible")
+        # Already too slow even if the error took 0 ms: a real failure, not unknown.
+        slow = core.latency_bounds([3000.0] * 9, 1)
+        bad = self.verdict({"max_p95_ms": 500}, row=self.row(errors=1, p95_latency_ms=3000.0, latency_bounds_ms=slow),
+                           evidence=ev)
+        self.assertEqual(bad["status"], "ineligible")
+        # 8% errors (timeouts) can push p95 past the limit: unknown, never a pass.
+        mixed = core.latency_bounds([100.0] * 92, 8)
+        self.assertIsNone(mixed["p95"][1])
+        maybe = self.verdict({"max_p95_ms": 500}, row=self.row(errors=8, latency_bounds_ms=mixed), evidence=ev)
+        self.assertEqual(maybe["status"], "unknown")
+        self.assertIn("unbounded", maybe["reasons"][0]["detail"])
+        self.assertIsNone(core.latency_bounds([100.0], 0))
 
 
 class RankingTest(unittest.TestCase):

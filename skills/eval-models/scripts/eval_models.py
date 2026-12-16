@@ -93,7 +93,9 @@ def parse_config(raw: Any) -> Dict[str, Any]:
     if not isinstance(task, str) or len(task) > 2_000:
         raise core.ConfigError("'task' must be a short description string.")
     explicit = raw.get("eligibility") is not None
-    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=threshold) if explicit
+    # Explicit rules keep pass_threshold as a floor only when the config sets one: the 1.0 default is not a choice.
+    floor = threshold if "pass_threshold" in raw else None
+    eligibility = (core.validate_eligibility(raw["eligibility"], pass_threshold=floor) if explicit
                    else core.default_eligibility(threshold))
     known_tags = {t for ex in examples for t in ex["tags"]} | ({core.UNTAGGED} if any(not ex["tags"] for ex in examples) else set())
     unused = sorted(set(eligibility.get("min_tag_pass_rate") or {}) - known_tags)
@@ -175,6 +177,7 @@ def summarize(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[s
             "meets_threshold": rate >= cfg["pass_threshold"],
             "median_latency_ms": statistics.median(latencies) if latencies else None,
             "p95_latency_ms": _percentile(latencies, 0.95),
+            "latency_bounds_ms": core.latency_bounds(latencies, errors),
             "total_cost_usd": total_cost,
             "cost_per_pass_usd": (total_cost / passed) if (total_cost is not None and passed) else None,
             "cost_per_pass_basis": "passing attempts",
