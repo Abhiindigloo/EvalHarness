@@ -480,12 +480,59 @@ class RepoScanTest(unittest.TestCase):
         self.assertFalse(audit["truncated"])
         self.assertIn("gpt-4o-mini", {m["id"] for m in audit["models"]})
 
+    def test_walk_limit_counts_directories(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = 20
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertEqual(stats.get("truncated"), 1)
+
+    def test_walk_limit_counts_each_directory_once(self):
+        for i in range(40):
+            (self.repo / "empty" / f"d{i}").mkdir(parents=True)
+        entries = 1 + sum(len(d) + len(f) for _p, d, f in os.walk(self.repo))
+        old = scan.MAX_VISITED
+        scan.MAX_VISITED = entries  # exactly enough when nothing is counted twice
+        try:
+            stats = {}
+            list(scan.walk(self.repo, stats))
+        finally:
+            scan.MAX_VISITED = old
+        self.assertNotIn("truncated", stats)
+
+    def test_notebook_locations_are_file_lines(self):
+        cells = [{"cell_type": "markdown", "source": ["# Title\n"]},
+                 {"cell_type": "code", "source": ["import os\n", 'MODEL = "gpt-4o"\n']}]
+        text = json.dumps({"cells": cells, "nbformat": 4}, indent=1)
+        (self.repo / "nb.ipynb").write_text(text)
+        expected = next(n for n, l in enumerate(text.splitlines(), 1) if "gpt-4o" in l)
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], [f"nb.ipynb:{expected}"])
+
+    def test_unreadable_notebook_is_still_scanned(self):
+        (self.repo / "conflict.ipynb").write_text(
+            '{"cells": [\n<<<<<<< HEAD\n  "MODEL = \\"gpt-4o\\"\\n",\n=======\n')
+        models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
+        self.assertEqual(models["gpt-4o"]["locations"], ["conflict.ipynb:3"])
+
     def test_notebooks_are_read_as_code(self):
-        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n']}
-        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell]}, indent=1))
+        cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
+                "outputs": [{"text": ['printed "grok-4" here\n']}]}
+        single = {"cell_type": "code", "source": 'OTHER = "gpt-4.1"\n'}   # source as one string
+        prose = {"cell_type": "markdown", "source": ['We compared "o1" too.\n']}
+        (self.repo / "nb.ipynb").write_text(json.dumps({"cells": [cell, single, prose]}))  # compact, one line
+        (self.repo / "broken.ipynb").write_text('{"cells": [')
         audit = scan.audit_models(self.repo)
         models = {m["id"]: m for m in audit["models"]}
         self.assertIn("gpt-4o", models)
+        self.assertIn("gpt-4.1", models)
+        self.assertNotIn("grok-4", models)   # appears only in a cell's output
+        self.assertNotIn("o1", models)       # appears only in a markdown cell
         self.assertTrue(any(l.startswith("nb.ipynb:") for l in models["gpt-4o"]["locations"]))
         self.assertIn("python import", {s["name"]: s for s in audit["sdks"]}["openai"]["found_as"])
 

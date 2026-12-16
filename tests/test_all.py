@@ -87,6 +87,13 @@ class MockProvider(BaseHTTPRequestHandler):
                     return self._send(200, {"choices": []})
                 except OSError:
                     return None  # the client gave up, as the test intends
+            if model == "bignumber":
+                body = b'{"choices": [], "n": ' + b"9" * 5000 + b"}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return None
             if model == "badshape":
                 return self._send(200, {"choices": [{"message": "x"}], "usage": []})
             if model == "halferror":
@@ -493,12 +500,22 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(core.validate_base_url("https://api.example.com/openai/v1"),
                          "https://api.example.com/openai")
         self.assertEqual(core.validate_base_url("https://api.example.com/v10"), "https://api.example.com/v10")
+        # Validating a stored value again must not move the endpoint (routing re-reads results.json).
+        for given in ("https://gw.example.com/proxy/v1/v1", "https://gw.example.com/proxy/v1/v1beta/"):
+            once = core.validate_base_url(given)
+            self.assertEqual(once, "https://gw.example.com/proxy", given)
+            self.assertEqual(core.validate_base_url(once), once)
 
     def test_scrub_redacts_before_truncating(self):
         text = "x" * 490 + SECRET + " tail"
         out = core._scrub(text, SECRET)
         self.assertLessEqual(len(out), 500)
         self.assertNotIn(SECRET[:8], out)
+        # An error body that was itself cut off can end in the first part of the key.
+        cut = core._scrub("upstream echoed " + SECRET[:15], SECRET)
+        self.assertNotIn(SECRET[:6], cut)
+        self.assertTrue(cut.endswith("[redacted]"))
+        self.assertEqual(core._scrub("ends in sk", SECRET), "ends in sk")  # too short to be the key
 
     def test_timeout_and_bad_json_are_model_call_errors(self):
         with MockServer() as srv:
@@ -515,6 +532,10 @@ class ReviewFixesTest(unittest.TestCase):
             with self.assertRaises(core.ModelCallError) as ctx:
                 core.call_model(self._cand(srv.url, "badshape"), "hi", settings)
             self.assertIn("unexpected shape", str(ctx.exception))
+            if sys.version_info >= (3, 11):  # the integer digit limit exists from 3.11
+                with self.assertRaises(core.ModelCallError) as ctx:
+                    core.call_model(self._cand(srv.url, "bignumber"), "hi", settings)
+                self.assertIn("could not be read", str(ctx.exception))
             old_retries, core.MAX_RETRIES = core.MAX_RETRIES, 0
             try:
                 with self.assertRaises(core.ModelCallError) as ctx:
