@@ -706,6 +706,26 @@ class RepoScanTest(unittest.TestCase):
         models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
         self.assertIn("app/paged.py:2", models["gpt-4.1-mini"]["locations"])
 
+    def test_unreadable_one_line_notebook_keeps_code_before_markdown(self):
+        # A notebook saved on one line and cut off inside a later markdown cell: the code cell before it counts.
+        (self.repo / "cut.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": ["MODEL = \\"gpt-4o\\"\\n"], "outputs": '
+            '[{"text": ["\\"claude-haiku-4-5\\""]}]}, {"cell_type": "markdown", "source": ["Try \\"grok-4\\"')
+        located = {m["id"] for m in scan.audit_models(self.repo)["models"]
+                   if any(l.startswith("cut.ipynb:") for l in m["locations"])}
+        self.assertEqual(located, {"gpt-4o"})
+
+    def test_lone_carriage_returns_end_lines(self):
+        # Old Mac line endings: each lone "\r" ends a line, for numbering, imports and the long-line limit.
+        (self.repo / "app" / "mac.py").write_bytes(b'x = 1\rimport anthropic\rMODEL = "claude-sonnet-4-5"\r')
+        (self.repo / "app" / "big.py").write_bytes(b'x = 1\r' * 1000 + b'BIG = "gpt-4.1-nano"\r')
+        audit = scan.audit_models(self.repo)
+        models = {m["id"]: m for m in audit["models"]}
+        sdks = {s["name"]: s for s in audit["sdks"]}
+        self.assertIn("app/mac.py:3", models["claude-sonnet-4-5"]["locations"])
+        self.assertIn("app/mac.py:2", sdks["anthropic"]["locations"])
+        self.assertEqual(models["gpt-4.1-nano"]["locations"], ["app/big.py:1001"])
+
     def test_notebooks_are_read_as_code(self):
         cell = {"cell_type": "code", "source": ["from openai import OpenAI\n", 'MODEL = "gpt-4o"\n'],
                 "outputs": [{"text": ['printed "grok-4" here\n']}]}

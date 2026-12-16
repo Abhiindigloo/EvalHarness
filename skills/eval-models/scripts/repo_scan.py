@@ -215,7 +215,7 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
         return None
     if not isinstance(cells, list):
         return None
-    newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+    newlines = [m.start() for m in _LINE_BREAK_RE.finditer(text)]  # the breaks _file_lines splits on
     ascii_only = text.isascii()
     pos = misses = 0
     lineno = 1
@@ -245,14 +245,17 @@ def _notebook_code_lines(text: str) -> Optional[List[Tuple[int, str]]]:
     return lines
 
 
+_LINE_BREAK_RE = re.compile(r"\r\n?|\n")
+
+
 def _file_lines(text: str) -> List[str]:
-    """The file's lines as an editor numbers them: split on "\\n" only (a "\\r" before it is dropped).
-    `str.splitlines` also breaks on form feeds and Unicode separators, which would shift every later
-    line number."""
-    lines = text.split("\n")
+    """The file's lines as an editor numbers them: split on "\\r\\n", "\\n" and a lone "\\r" (old Mac
+    files). `str.splitlines` also breaks on form feeds and Unicode separators, which would shift every
+    later line number."""
+    lines = _LINE_BREAK_RE.split(text)
     if lines and lines[-1] == "":
         lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines]
+    return lines
 
 
 _NOTEBOOK_KEY_RE = re.compile(r'(?<!\\)"(cell_type|outputs|source)"\s*:\s*(?:"(\w+)")?')
@@ -284,14 +287,31 @@ def _raw_notebook_lines(text: str) -> List[Tuple[int, str]]:
     one is seen, the line is scanned."""
     kind = part = ""
     lines: List[Tuple[int, str]] = []
+
+    def skipped() -> bool:
+        return kind in ("markdown", "raw") or part == "outputs"
+
     for number, line in enumerate(_file_lines(text), 1):
-        for key in _NOTEBOOK_KEY_RE.finditer(line):
+        keys = list(_NOTEBOOK_KEY_RE.finditer(line))
+        if not keys:
+            lines.append((number, "" if skipped() else _raw_notebook_line(line)))
+            continue
+        # Keys inside the line (a notebook saved on one line has them all there): keep each stretch of the
+        # line by the cell part it sits in, so a markdown cell or output later on the line does not drop
+        # the code before it.
+        kept: List[str] = []
+        start = 0
+        for key in keys:
+            if not skipped():
+                kept.append(line[start:key.start()])
             if key.group(1) == "cell_type":
                 kind, part = key.group(2) or "", ""
             else:
                 part = key.group(1)
-        skipped = kind in ("markdown", "raw") or part == "outputs"
-        lines.append((number, "" if skipped else _raw_notebook_line(line)))
+            start = key.end()
+        if not skipped():
+            kept.append(line[start:])
+        lines.append((number, " ".join(s.replace('\\"', '"') for s in kept if s.strip())))
     return lines
 
 
