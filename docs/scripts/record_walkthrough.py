@@ -44,7 +44,7 @@ class Mock(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         model = req.get("model", "")
         prompt = req["messages"][-1]["content"]
-        time.sleep({"mini-model": 0.05, "std-model": 0.12, "big-model": 0.35}.get(model, 0.05))
+        time.sleep({"mini-model": 0.05, "std-model": 0.12, "big-model": 0.35, "legacy-model": 0.2}.get(model, 0.1))
         body = json.dumps({
             "choices": [{"message": {"content": json.dumps({"category": label_for(prompt, model)})},
                          "finish_reason": "stop"}],
@@ -143,9 +143,30 @@ def main() -> None:
         tool("modelfinder_rank_eval_results", {"results": results}, "06-rank")
         tool("modelfinder_evidence_report", {"results": results}, "07-evidence")
         tool("modelfinder_generate_routing", {"results": results}, "08-routing")
+
+        # Example 2: the model in use is being retired. Each candidate carries its lifecycle from the provider's
+        # deprecations page (synthetic here); the retirement rule needs 90 days left as of the planning date.
+        def life(retires_on: Optional[str]) -> Dict[str, Any]:
+            return {"retires_on": retires_on, "source": "https://example.com/deprecations", "checked": "2026-12-16"}
+
+        migrate_candidates = [
+            {**cand("current", "legacy-model", 0.80, 3.20), "lifecycle": life("2027-01-31")},
+            {**cand("successor-a", "succ-a", 0.50, 2.00), "lifecycle": life(None)},
+            {**cand("successor-b", "succ-b", 0.30, 1.20), "lifecycle": life("2027-02-15")},
+            {**cand("successor-c", "succ-c", 0.20, 0.80), "lifecycle": None},
+        ]
+        migrate_args = {
+            **{k: v for k, v in config_args.items() if k not in ("candidates", "eligibility")},
+            "candidates": migrate_candidates,
+            "eligibility": {"min_pass_rate": 0.9, "min_days_before_retirement": 90, "as_of": "2026-12-16"},
+        }
+        created = tool("modelfinder_create_eval_config", migrate_args, "11-migrate-config")
+        (REPO / "migrate-eval.json").write_text(json.dumps(created.get("config") or created.get("eval_config"), indent=2))
     finally:
         server.terminate()
 
+    run([py, evalpy, "migrate-eval.json", "--out", "migrate-results"], "12-migrate-run", {"MF_DEMO_KEY": "demo-not-a-real-key"})
+    (OUT / "12-migrate-summary.md").write_text((REPO / "migrate-results" / "summary.md").read_text())
     routepy = str(ROOT / "skills/route-models/scripts/make_routing.py")
     (REPO / "guards.json").write_text(json.dumps({"checks": [
         {"type": "json_keys", "keys": ["category"]},
@@ -154,6 +175,24 @@ def main() -> None:
          "--chain", "standard,premium", "--out", "routing"], "09-make-routing")
     run([py, "routing/router.py", "routing/routing.json", "My card was charged twice this month."],
         "10-router", {"MF_DEMO_KEY": "demo-not-a-real-key"})
+    migrate = json.loads((REPO / "migrate-results" / "results.json").read_text())
+    server2 = subprocess.Popen([sys.executable, "-I", str(ROOT / "mcp/server.py")], cwd=REPO, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env={"MODEL_FINDER_ROOT": str(REPO), "PATH": os.environ["PATH"]})
+    try:
+        for i, (method, params) in enumerate([
+                ("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "demo", "version": "1"}}),
+                ("tools/call", {"name": "modelfinder_rank_eval_results", "arguments": {"results": migrate}}),
+                ("tools/call", {"name": "modelfinder_evidence_report", "arguments": {"results": migrate}})], 1):
+            server2.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+            server2.stdin.flush()
+            reply = json.loads(server2.stdout.readline())
+            if method == "tools/call":
+                name = "13-migrate-rank" if "rank" in params["name"] else "14-migrate-evidence"
+                (OUT / f"{name}.md").write_text(reply["result"]["content"][0]["text"])
+    finally:
+        server2.terminate()
     httpd.shutdown()
     print("ok", sorted(p.name for p in OUT.iterdir()))
 

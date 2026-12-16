@@ -1,0 +1,14 @@
+{
+  "checks": [
+    {
+      "type": "json_keys",
+      "keys": [
+        "category"
+      ]
+    },
+    {
+      "type": "regex",
+      "pattern": "\"category\":\\s*\"(billing|refund|bug|other)\""
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.4.0, in progress)
+## 1.4.0 (2026-12-16)
 
 Step 1 of 1.4.0: results schema v2.
 
@@ -41,7 +41,7 @@ Eligibility fixes from review.
 
 README.
 
-- **Demo and beginner docs**: a one-minute demo video (`assets/demo/`, GIF in the README, MP4 linked) recorded from one real session; [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for first-time users (install, first questions, the paid step, terms, troubleshooting); [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) with the real output of every step from audit to router. All run against local mock models with synthetic prices; `docs/scripts/` re-creates them.
+- **Demo and beginner docs**: a demo video of about a minute (`assets/demo/`, GIF in the README, MP4 linked) recorded from one real session, plus a step-by-step detailed example in the README; [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for first-time users (install, first questions, the paid step, terms, troubleshooting); [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) with the real output of every step of two examples, picking the cheapest good-enough model and choosing a successor for a retiring model; the configs and results in [docs/examples/ticket-triage](docs/examples/ticket-triage/). All run against local mock models with synthetic prices and retirement dates, and `docs/scripts/` re-creates them offline.
 - **See it**: four gallery images (rank, audit, evaluate, route) rendered from Model Finder 1.4.0's own tool output on synthetic results, in `assets/gallery/`.
 - **What's new in 1.4.0** section, a Migrate step in the flow diagram, an `eligibility` example in Quick start, and the tool count corrected to eleven.
 
@@ -61,6 +61,15 @@ MCP input validation and metadata hygiene (Sealmark findings on 1.3.7, grade B).
 - **Server instructions** no longer mention `eval_models.py` by its identifier; they describe it as the eval-models skill's local script, so scanners do not read it as an MCP tool the server lacks.
 - **Tool metadata**: the `settings.system` hint no longer says "system prompt", a phrase MCP scanners flag as a possible tool-poisoning signal.
 - Local Sealmark 1.0.1 run after these changes: Protocol A (4/4), Effects A (2/2).
+
+Repository review: provider calls, secret redaction and repository scanning.
+
+- **A failed provider call no longer ends the run**: a timeout, a dropped connection, a reply that is not an object, a reply whose fields have the wrong shape, and a failure while reading an error body are each recorded as a failed call instead of raising. A local request-building error (for example a key with a character the HTTP layer cannot send) says so, rather than blaming the provider's response.
+- **No key fragment in an error message**: error text is redacted before it is cut to 500 characters, and a trailing partial key is masked too. Before, a key straddling the cut could leave its first characters in the message.
+- **Latency is the final attempt**: a call's reported latency no longer includes the waits between retries. (The copied router records that figure too, so an attempt that waited on retries reads as fast; `retries` is on the result for callers that need it.)
+- **Base URL**: a `base_url` already ending in `/v1` or `/v1beta` no longer produces a doubled path, and `make_routing.py` restores `/v1` for a custom native OpenAI endpoint so generated LiteLLM routes keep working.
+- **Repository scan**: notebooks are read as code (code cells only, not markdown or outputs), and `nb.ipynb:N` now opens on the line in the file; a notebook that cannot be parsed (merge conflict, cut-off save) is still scanned rather than silently skipped; line numbers count `\n`, `\r\n` and a lone `\r` (old Mac files) as line breaks and nothing else, so a form feed or a Unicode separator no longer shifts them; a notebook saved on one line keeps the code before a cut-off markdown cell; the walk limit counts each directory once and only files the scan reads count towards the file limit; an email-like run of dotted text no longer makes the scan slow, and neither does a large one-line or non-ASCII notebook; a truncated scan says so in the markdown, not only in the JSON.
+- **MCP**: a results file whose field has the wrong type is answered with an error instead of ending the server process, and a candidate copied from `results.json` (where unset `api_key_env` and `base_url` are written as `null`) is accepted by `modelfinder_create_eval_config`.
 
 ## 1.3.7 (2026-11-04)
 

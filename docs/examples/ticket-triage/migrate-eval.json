@@ -1,0 +1,201 @@
+{
+  "task": "Classify a support ticket as billing, refund, bug or other",
+  "settings": {
+    "max_output_tokens": 50,
+    "timeout_s": 60,
+    "system": "Reply with JSON only: {\"category\": \"billing\" | \"refund\" | \"bug\" | \"other\"}."
+  },
+  "pass_threshold": 0.9,
+  "repeats": 2,
+  "eligibility": {
+    "min_pass_rate": 0.9,
+    "min_days_before_retirement": 90,
+    "as_of": "2026-12-16"
+  },
+  "candidates": [
+    {
+      "id": "current",
+      "provider": "openai_compatible",
+      "model": "legacy-model",
+      "base_url": "http://127.0.0.1:8765",
+      "api_key_env": "MF_DEMO_KEY",
+      "price_per_million": {
+        "input": 0.8,
+        "output": 3.2,
+        "source": "https://example.com/pricing",
+        "checked": "2026-12-16"
+      },
+      "lifecycle": {
+        "retires_on": "2027-01-31",
+        "source": "https://example.com/deprecations",
+        "checked": "2026-12-16"
+      }
+    },
+    {
+      "id": "successor-a",
+      "provider": "openai_compatible",
+      "model": "succ-a",
+      "base_url": "http://127.0.0.1:8765",
+      "api_key_env": "MF_DEMO_KEY",
+      "price_per_million": {
+        "input": 0.5,
+        "output": 2.0,
+        "source": "https://example.com/pricing",
+        "checked": "2026-12-16"
+      },
+      "lifecycle": {
+        "retires_on": null,
+        "source": "https://example.com/deprecations",
+        "checked": "2026-12-16"
+      }
+    },
+    {
+      "id": "successor-b",
+      "provider": "openai_compatible",
+      "model": "succ-b",
+      "base_url": "http://127.0.0.1:8765",
+      "api_key_env": "MF_DEMO_KEY",
+      "price_per_million": {
+        "input": 0.3,
+        "output": 1.2,
+        "source": "https://example.com/pricing",
+        "checked": "2026-12-16"
+      },
+      "lifecycle": {
+        "retires_on": "2027-02-15",
+        "source": "https://example.com/deprecations",
+        "checked": "2026-12-16"
+      }
+    },
+    {
+      "id": "successor-c",
+      "provider": "openai_compatible",
+      "model": "succ-c",
+      "base_url": "http://127.0.0.1:8765",
+      "api_key_env": "MF_DEMO_KEY",
+      "price_per_million": {
+        "input": 0.2,
+        "output": 0.8,
+        "source": "https://example.com/pricing",
+        "checked": "2026-12-16"
+      },
+      "lifecycle": null
+    }
+  ],
+  "examples": [
+    {
+      "id": "tickets-1",
+      "input": "I was charged twice for the September invoice.",
+      "tags": [
+        "billing"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"billing\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-2",
+      "input": "Please refund my order; the box arrived crushed.",
+      "tags": [
+        "refund"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"refund\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-3",
+      "input": "The mobile app freezes when I open settings.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-5",
+      "input": "Search results are empty for every query since Tuesday.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-9",
+      "input": "How do I change the language of the dashboard?",
+      "tags": [
+        "other"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"other\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-10",
+      "input": "Exported PDF invoices are missing the GST number.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    }
+  ]
+}
