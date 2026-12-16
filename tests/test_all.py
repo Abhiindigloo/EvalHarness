@@ -517,9 +517,43 @@ class EligibilityTest(unittest.TestCase):
         fresh = core.with_eligibility(later, None)
         self.assertEqual(fresh["summary"][0]["eligibility"]["status"], "ineligible")
         self.assertEqual(later["summary"][0]["eligibility"]["status"], "eligible")  # input not mutated
-        # Without a retirement rule, saved verdicts are returned as they are.
+        # Other stored rules are applied again too and give the same verdict as the saved one.
         plain = {"schema": "model-finder-eval/1", "summary": [row], "eligibility_rules": {"min_pass_rate": 0.5}}
-        self.assertIs(core.with_eligibility(plain, None), plain)
+        self.assertEqual(core.with_eligibility(plain, None)["summary"][0]["eligibility"]["status"], "eligible")
+        # A file with no rules and no pass_threshold keeps its recorded verdicts.
+        bare = {"schema": "model-finder-eval/1", "summary": [row]}
+        self.assertIs(core.with_eligibility(bare, None), bare)
+
+    def test_rule_set_must_check_something(self):
+        for empty in ({"require": []},):
+            with self.assertRaises(core.ConfigError, msg=repr(empty)):
+                core.validate_eligibility(empty)
+        self.assertEqual(core.validate_eligibility({"min_pass_rate": 0.9, "require": []}),
+                         {"min_pass_rate": 0.9, "require": []})
+
+    def v2_without_verdicts(self):
+        # Two scheduled repeats, one completed and passing; saved before verdicts were stored.
+        rec = {"candidate": "m", "example": "a", "passed": True, "cost_usd": 0.001, "uncached_input_tokens": 5,
+               "output_tokens": 5, "latency_ms": 100.0}
+        ev = core.example_evidence([rec], "m", [{"id": "a", "tags": [], "fingerprint": "f"}], 2)
+        self.assertEqual((ev["scheduled_attempts"], ev["completed_attempts"]), (2, 1))
+        row = self.row(passed=1, calls=1, pass_rate=1.0, meets_threshold=True, evidence=ev)
+        return {"schema": "model-finder-eval/1", "schema_version": 2, "repeats": 2, "pass_threshold": 1.0,
+                "examples": [{"id": "a", "tags": [], "fingerprint": "f"}], "summary": [row]}
+
+    def test_ranking_and_evidence_report_agree_without_stored_verdicts(self):
+        results = self.v2_without_verdicts()
+        self.assertTrue(core.row_is_eligible(results["summary"][0]))  # the recorded meets_threshold alone
+        ranked = core.with_eligibility(results, None)["summary"][0]
+        report = core.evidence_report(results)["candidates"][0]["eligibility"]
+        self.assertEqual(ranked["eligibility"]["status"], "unknown")
+        self.assertEqual(report["status"], "unknown")
+        self.assertFalse(core.row_is_eligible(ranked))
+
+    def test_evidence_report_note_uses_stored_evidence(self):
+        notes = core.evidence_report(self.v2_without_verdicts())["notes"]
+        self.assertTrue(any("use each model's stored evidence" in n for n in notes), notes)
+        self.assertFalse(any(n.endswith("example or tag rules are unknown.") for n in notes), notes)
 
     def test_lifecycle_source_must_be_a_nonempty_string(self):
         base = {"id": "m", "provider": "openai_compatible", "model": "x", "base_url": "http://localhost:1/v1"}

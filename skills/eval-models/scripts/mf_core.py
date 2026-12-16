@@ -498,6 +498,8 @@ def validate_eligibility(raw: Any, where: str = "eligibility") -> Dict[str, Any]
         if not isinstance(req, list) or not all(isinstance(r, str) and r in REQUIRE_KINDS for r in req):
             raise ConfigError(f"{where}.require must list any of: {', '.join(REQUIRE_KINDS)}.")
         rules["require"] = sorted(set(req))
+    if not any(key != "require" for key in rules) and not rules.get("require"):
+        raise ConfigError(f"{where} must set at least one rule; an empty 'require' list on its own checks nothing.")
     return rules
 
 
@@ -737,7 +739,11 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
         notes.append("Version 1 results: no example fingerprints or tags, so per-example comparison with other "
                       "runs is not possible and tag rules come out unknown.")
     if not results.get("records"):
-        notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
+        if any(results_evidence(results, row["id"]) for row in rows):
+            notes.append("No per-call records in this file: example-level evidence and example or tag rules use "
+                         "each model's stored evidence; models without stored evidence have them unknown.")
+        else:
+            notes.append("No per-call records in this file: example-level evidence and example or tag rules are unknown.")
     candidates = []
     for row in rows:
         ev = results_evidence(results, row["id"])
@@ -773,15 +779,13 @@ def evidence_report(results: Dict[str, Any], rules: Optional[Dict[str, Any]] = N
 
 def with_eligibility(results: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """A copy of results whose summary rows carry eligibility verdicts under `rules` (validated here).
-    With rules None, the results are returned unchanged (rows keep their stored verdicts), except that stored
-    rules containing a retirement limit are applied again: a model's retirement date comes closer over time,
-    so a verdict saved at eval time can go stale. A stored `as_of` is kept, so those verdicts stay fixed."""
+    With rules None, the rules the evidence report uses are applied (stored rules, else the run's
+    pass_threshold; see resolve_rules), so ranking, routing and the evidence report always agree. Only a
+    file with neither is returned unchanged: rows then keep their recorded meets_threshold. Re-applying
+    stored rules also keeps retirement verdicts current (a stored `as_of` keeps them fixed)."""
+    rules = resolve_rules(results, rules)
     if rules is None:
-        stored = results.get("eligibility_rules")
-        if not (isinstance(stored, dict) and RETIREMENT_RULE in stored):
-            return results
-        rules = stored
-    rules = validate_eligibility(rules)
+        return results
     verdicts = apply_eligibility(results, rules)
     rows = [dict(r, eligibility=verdicts[r["id"]]) if isinstance(r, dict) and r.get("id") in verdicts else r
             for r in results.get("summary") or []]
