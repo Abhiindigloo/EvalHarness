@@ -29,5 +29,12 @@
   ],
   "license": "MIT",
   "icon": "./assets/logo.png",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.json",
+  "network": {
+    "hosts": [
+      "api.anthropic.com",
+      "api.openai.com",
+      "generativelanguage.googleapis.com"
+    ]
+  }
 }
