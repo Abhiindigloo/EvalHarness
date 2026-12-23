@@ -18,9 +18,10 @@ How Model Finder handles personal data, mapped to India's Digital Personal Data 
 | Plugin skills (find-model, eval-models, route-models, size-local-model, migrate-model) | Runs on the user's machine. Inputs go only to model providers the user configures. | Software publisher, not a Data Fiduciary for user data. The user's organisation decides purpose and means. | None |
 | Local MCP server (`mcp/server.py`, v1.3.0) | Runs on the user's machine; no network connections. Tool results go to the user's own AI app (and so to that app's model provider) | Software publisher, not a Data Fiduciary | None |
 | Repository and issues (GitHub) | Code download, plus public issues and discussions | Data Fiduciary only for what users choose to post; GitHub acts under its own terms | Whatever a user posts publicly (for example a GitHub username) |
+| Hosted demo on Hugging Face (also used from ChatGPT) | Hugging Face's infrastructure. Public or synthetic data only; the repository tools read a bundled sample project | Operator of the demo. Counsel to confirm the role under the DPDPA | None intended. Hugging Face may log requests under its own policies |
 | Planned Cloud Run service | Indigloo's Google Cloud project | Data Fiduciary; Google acts as Data Processor | Request metadata (IP address, user agent) unless minimised; demo inputs if a demo is offered |
 
-**Consequence:** the plugin is designed so Indigloo never receives users' data. For eval and routing, the user's organisation is the Data Fiduciary. The plugin's job is to make it hard to process personal data by accident, and easy for that organisation to meet its own obligations.
+**Consequence:** the installed plugin is designed so Indigloo never receives users' data. For eval and routing, the user's organisation is the Data Fiduciary. The plugin's job is to make it hard to process personal data by accident, and easy for that organisation to meet its own obligations.
 
 ## Built-in controls (v1.2.0, extended in v1.3.0)
 
@@ -84,6 +85,7 @@ It reports **categories and counts only**; matched values never appear in consol
 
 ## Open items for counsel
 
+- Confirm Indigloo's role, notice and logging duties for the hosted demo on Hugging Face.
 - Confirm whether the 12-month timeline compression has been notified, and the current effective date for core obligations.
 - Confirm Indigloo is not a Data Fiduciary for plugin usage, given it never receives user data.
 - Confirm the minimum log retention required under the Rules for the Cloud Run service.

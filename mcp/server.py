@@ -43,7 +43,7 @@ import make_routing  # noqa: E402
 import estimate_memory  # noqa: E402
 
 SERVER_NAME = "model_finder_mcp"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.4.1"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_TEXT_CHARS = 1_000_000
@@ -965,8 +965,12 @@ class Server:
         tool = BY_NAME.get(name)
         if tool is None:
             raise LookupError(f"Unknown tool: {name!r}. Available: {', '.join(BY_NAME)}")
-        args = params.get("arguments") or {}
+        args = params.get("arguments")
+        if args is None:  # absent, or null for "no arguments"
+            args = {}
         if not isinstance(args, dict):
+            # Not `or {}`: that turned every falsey value ([], "", 0, false) into no arguments at all,
+            # so a call whose arguments are of the wrong type was answered as a success.
             return self._error_result("'arguments' must be an object.")
         allowed = set(tool["inputSchema"]["properties"])
         unknown = sorted(set(args) - allowed)
