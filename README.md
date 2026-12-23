@@ -16,6 +16,7 @@
   <a href="https://mcprush.com/to/model-finder-mcp?ref=badge"><img alt="Model Finder MCP on mcprush" src="https://mcprush.com/badge/model-finder-mcp/score.svg" height="20"></a>
   <a href="https://mcpnav.net/server/model-finder/"><img alt="Listed on MCPNav" src="https://mcpnav.net/badge/model-finder.svg" height="20"></a>
   <a href="https://www.producthunt.com/products/model-finder-mcp"><img alt="Product Hunt" src="https://img.shields.io/badge/Product%20Hunt-launched-1c1b19?labelColor=f3f0e8"></a>
+  <a href="https://huggingface.co/spaces/AGIbuild/model-finder-mcp"><img alt="Open in Hugging Face Spaces" src="https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-sm.svg" height="20"></a>
 </p>
 
 <p align="center">
@@ -149,6 +150,7 @@ Requires Python 3.9+ on your PATH as `python3` (see [Windows](#windows)). Nothin
 | **Gemini CLI** | `gemini extensions install https://github.com/Abhiindigloo/EvalHarness` | ✅ | ✅ via `gemini-extension.json` |
 | **Cursor** | Plugin with skills: [cursor.directory/plugins/model-finder](https://cursor.directory/plugins/model-finder), or clone into `~/.cursor/plugins/local/model-finder` and reload the window | ✅ | ✅ via `mcp.json` or `.cursor-plugin/plugin.json` → `.mcp.json` |
 | **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjQuMCJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.4.0`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
+| **Any MCP client, hosted** | Streamable HTTP: `https://agibuild-model-finder-mcp.hf.space/gradio_api/mcp/` ([Space](https://huggingface.co/spaces/AGIbuild/model-finder-mcp)). No install and no provider key. Public or synthetic data only: Hugging Face processes the requests, and the two repository tools read the Space's own sample project, not yours | — | ✅ |
 | **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.4.0` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
 | **VS Code, JetBrains, Windsurf, others** | Add the server to the client's MCP settings ([manual setup](#manual-mcp-setup)) | — | ✅ |
 | **Other Agent Skills clients** | Copy `skills/<name>/` into the client's skills directory | ✅ | — |
@@ -279,7 +281,7 @@ End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, a
 
 [![Model Finder MCP server](https://mcprush.com/badge/model-finder-mcp/card.svg)](https://mcprush.com/to/model-finder-mcp?ref=badge)
 
-Also on [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
+Also on [Hugging Face Spaces](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (a hosted demo of all eleven tools), [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
 
 ## Sponsor
 
