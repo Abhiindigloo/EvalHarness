@@ -28,7 +28,7 @@ REFUSED_NAMES = {"claude.md", "claude.local.md", "agents.md", "package.json", "p
                  "requirements.txt", ".npmrc", "uv.toml", "bunfig.toml"}
 MANIFEST_FIELDS = {"$schema", "name", "displayName", "description", "version", "skills", "author", "homepage",
                    "repository", "keywords", "license", "icon", "mcpServers"}
-MAX_FILES, MAX_FILE, MAX_TEXT = 512, 256 * 1024, 500 * 1024
+MAX_FILES, MAX_FILE, MAX_IMAGE, MAX_TEXT = 512, 256 * 1024, 5 * 1024 * 1024, 500 * 1024
 INSTALLER = re.compile(r"\b(?:npx|bunx|uvx|pipx run|uv run|pip3? install|npm (?:install|run)|brew install)\b|\bcurl\b[^\n]*\|")
 KEY_VARIABLE = re.compile(r"\$\{?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET)\b|\bexport [A-Z0-9_]*(?:KEY|TOKEN|SECRET)\b")
 LINK = re.compile(r"\]\((?!https?:|mailto:|#)([^)#\s]+)")
@@ -38,6 +38,11 @@ def build(out: Path) -> None:
     """Copy the plugin's own files into `out`."""
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError(f"{out} already exists and is not an empty folder")
+    # Copying follows links, so a link could publish a file from outside the plugin.
+    sources = [ROOT / rel for rel in (*FILES, README)] + [ROOT / "skills", *(ROOT / "skills").rglob("*")]
+    links = [p.relative_to(ROOT).as_posix() for p in sources if p.is_symlink()]
+    if links:
+        raise ValueError(f"symbolic links are not accepted: {', '.join(links)}")
     out.mkdir(parents=True, exist_ok=True)
     for rel in FILES:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -49,16 +54,15 @@ def build(out: Path) -> None:
 def check(out: Path) -> List[str]:
     """Return every known problem that would make the directory refuse or hold the copy."""
     problems: List[str] = []
-    files = sorted(p for p in out.rglob("*") if p.is_symlink() or p.is_file())
+    files = sorted(p for p in out.rglob("*") if p.is_file())
     text_bytes = 0
     for path in files:
-        rel, kind, size = path.relative_to(out).as_posix(), path.suffix.lower(), path.lstat().st_size
-        if path.is_symlink():
-            problems.append(f"{rel}: symbolic link")
-            continue
+        rel, kind, size = path.relative_to(out).as_posix(), path.suffix.lower(), path.stat().st_size
         if path.name.lower() in REFUSED_NAMES or "node_modules" in path.parts:
             problems.append(f"{rel}: refused file name")
         if kind in IMAGES:
+            if size > MAX_IMAGE:
+                problems.append(f"{rel}: over 5 MiB")
             continue
         if kind not in TEXT and path.name != "LICENSE":
             problems.append(f"{rel}: file type not accepted")
