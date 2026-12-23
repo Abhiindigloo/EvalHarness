@@ -11,7 +11,7 @@
   <img alt="dependencies: none" src="https://img.shields.io/badge/dependencies-none-1c1b19?labelColor=f3f0e8">
   <img alt="MCP: local stdio" src="https://img.shields.io/badge/MCP-local%20stdio-cd462a?labelColor=f3f0e8">
   <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-1c1b19?labelColor=f3f0e8"></a>
-  <a href="https://socket.dev/pypi/package/model-finder-mcp"><img alt="Socket" src="https://badge.socket.dev/pypi/package/model-finder-mcp/1.4.0?artifact_id=tar-gz"></a>
+  <a href="https://socket.dev/pypi/package/model-finder-mcp"><img alt="Socket" src="https://badge.socket.dev/pypi/package/model-finder-mcp/1.4.1?artifact_id=tar-gz"></a>
   <a href="https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness"><img alt="Glama" src="https://img.shields.io/badge/Glama-tool%20quality%20A-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://mcprush.com/to/model-finder-mcp?ref=badge"><img alt="Model Finder MCP on mcprush" src="https://mcprush.com/badge/model-finder-mcp/score.svg" height="20"></a>
   <a href="https://mcpnav.net/server/model-finder/"><img alt="Listed on MCPNav" src="https://mcpnav.net/badge/model-finder.svg" height="20"></a>
@@ -149,9 +149,9 @@ Requires Python 3.9+ on your PATH as `python3` (see [Windows](#windows)). Nothin
 | **GitHub Copilot CLI** | `copilot plugin marketplace add Abhiindigloo/EvalHarness` then `copilot plugin install model-finder@model-finder` | ✅ | ✅ via `mcp.json` |
 | **Gemini CLI** | `gemini extensions install https://github.com/Abhiindigloo/EvalHarness` | ✅ | ✅ via `gemini-extension.json` |
 | **Cursor** | Plugin with skills: [cursor.directory/plugins/model-finder](https://cursor.directory/plugins/model-finder), or clone into `~/.cursor/plugins/local/model-finder` and reload the window | ✅ | ✅ via `mcp.json` or `.cursor-plugin/plugin.json` → `.mcp.json` |
-| **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjQuMCJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.4.0`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
+| **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjQuMSJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.4.1`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
 | **Any MCP client, hosted** | Streamable HTTP: `https://agibuild-model-finder-mcp.hf.space/gradio_api/mcp/` ([Space](https://huggingface.co/spaces/AGIbuild/model-finder-mcp)). No install and no provider key. Public or synthetic data only: Hugging Face processes the requests, and the two repository tools read the Space's own sample project, not yours | — | ✅ |
-| **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.4.0` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
+| **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.4.1` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
 | **VS Code, JetBrains, Windsurf, others** | Add the server to the client's MCP settings ([manual setup](#manual-mcp-setup)) | — | ✅ |
 | **Other Agent Skills clients** | Copy `skills/<name>/` into the client's skills directory | ✅ | — |
 
@@ -291,7 +291,8 @@ Model Finder is free and MIT-licensed. If it saves you money on model calls, you
 
 1. Bump the version everywhere (`python3 tests/check_release_version.py` lists any field that differs) and add a CHANGELOG entry.
 2. Push a tag `vX.Y.Z`. `release.yml` runs the tests, checks the versions, builds the package, publishes it to PyPI with trusted publishing, then publishes `server.json` to the official MCP Registry.
-3. One-time setup:
+3. Update the Claude directory copy: run `python3 tools/build_claude_directory.py <empty folder>` and commit the result to the `claude-directory` branch, which the Claude directory follows. That copy leaves out tests, fixtures, build files and videos, which the directory refuses.
+4. One-time setup:
    - **PyPI**: add a pending trusted publisher for project `model-finder-mcp` (owner `Abhiindigloo`, repository `EvalHarness`, workflow `release.yml`, environment `pypi`), ideally from the Indigloo PyPI organization, and create the `pypi` environment in the repository settings.
    - **MCP Registry** (`co.indigloo/model-finder`, verified through the indigloo.co domain). On your own machine, with OpenSSL 3:
      ```bash

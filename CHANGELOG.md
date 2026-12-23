@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1 (unreleased)
+
+- **MCP**: a tool call whose `arguments` is `[]`, `""`, `0` or `false` is now refused. It was read as no arguments and could succeed.
+- **Claude directory**: `tools/build_claude_directory.py` builds a clean copy of the plugin with only the files users need, and checks it against the directory's published rules. The icon is now `.claude-plugin/icon.png`.
+- **Privacy, terms and data protection**: they now cover the hosted demo on Hugging Face. They said Indigloo ran no hosted service.
+- **SECURITY.md**: 1.4.x is the supported version, and the hosted demo and website are in scope.
+- **README**: lists the hosted demo. Both logos are now under 256 KiB.
+
 ## 1.4.0 (2026-12-16)
 
 Step 1 of 1.4.0: results schema v2.
