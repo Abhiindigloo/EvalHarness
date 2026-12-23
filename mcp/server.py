@@ -965,8 +965,12 @@ class Server:
         tool = BY_NAME.get(name)
         if tool is None:
             raise LookupError(f"Unknown tool: {name!r}. Available: {', '.join(BY_NAME)}")
-        args = params.get("arguments") or {}
+        args = params.get("arguments")
+        if args is None:  # absent, or null for "no arguments"
+            args = {}
         if not isinstance(args, dict):
+            # Not `or {}`: that turned every falsey value ([], "", 0, false) into no arguments at all,
+            # so a call whose arguments are of the wrong type was answered as a success.
             return self._error_result("'arguments' must be an object.")
         allowed = set(tool["inputSchema"]["properties"])
         unknown = sorted(set(args) - allowed)

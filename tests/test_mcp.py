@@ -229,6 +229,13 @@ class McpProtocolTest(unittest.TestCase):
                 self.assertTrue(res["isError"], args)
                 self.assertIn(expect, res["content"][0]["text"])
             self.assertFalse(c.call("modelfinder_create_eval_config", {"candidates": [cand], "examples": [ex]})["isError"])
+            # "arguments" of the wrong type is refused, falsey values included; absent or null means none.
+            for bad in ([], "", 0, False, [1], "abc", 5, True):
+                res = c.call("modelfinder_audit_models", bad)
+                self.assertTrue(res["isError"], repr(bad))
+                self.assertIn("'arguments' must be an object", res["content"][0]["text"])
+            self.assertFalse(c.call("modelfinder_audit_models", None)["isError"])
+            self.assertFalse(c.request("tools/call", {"name": "modelfinder_audit_models"})["result"]["isError"])
             # Whole-valued floats are integers in JSON Schema; fractional values and booleans are not.
             self.assertFalse(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.0})["isError"])
             self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.5})["isError"])
