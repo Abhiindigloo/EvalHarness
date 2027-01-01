@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Abhiindigloo/EvalHarness/security/advisories/new
+    about: Report privately. Please do not open a public issue for a security problem.
+  - name: Installation help and troubleshooting
+    url: https://github.com/Abhiindigloo/EvalHarness/blob/main/SUPPORT.md
+    about: What to check and what to include before opening an issue.
+  - name: Documentation
+    url: https://model-finder.indigloo.co/docs.html
+    about: Quick start, tool reference and limitations.
+  - name: Try the hosted demo
+    url: https://huggingface.co/spaces/AGIbuild/model-finder-mcp
+    about: All eleven tools, no install. Public or synthetic data only.
