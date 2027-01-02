@@ -50,6 +50,9 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
         unknown = [i for i in manual if i not in rows]
         if unknown:
             raise core.ConfigError(f"--chain names ids not in results: {unknown}")
+        repeated = sorted({i for i in manual if manual.count(i) > 1})
+        if repeated:
+            raise core.ConfigError(f"--chain names the same id more than once: {repeated}")
         return manual, []
     passing = [r for r in rows.values() if core.row_is_eligible(r)]
     # Only models with a cost per passing attempt can be placed by it; the rest count as unknown cost.
@@ -70,6 +73,21 @@ def build_chain(results: Dict[str, Any], manual: Optional[List[str]],
         raise core.ConfigError("No eligible candidate with a known cost. Re-run the eval, relax the eligibility rules, "
                                "add verified prices, pass --include-unknown-cost, or set --chain.")
     return chain, dropped
+
+
+def override_notes(results: Dict[str, Any], chain: List[str]) -> List[str]:
+    """One note per model that an explicit chain keeps although it did not pass the eligibility rules. The
+    user's order is followed as given, but a retired or failing model in it must not go unmentioned."""
+    notes = []
+    rows = {r["id"]: r for r in results.get("summary", [])}
+    for cid in chain:
+        if core.row_is_eligible(rows[cid]):
+            continue
+        verdict = rows[cid].get("eligibility") or {}
+        reasons = "; ".join(x["detail"] for x in verdict.get("reasons") or [] if x.get("outcome") != "pass")
+        notes.append(f"{cid} is in the chain because you listed it, but it is {verdict.get('status', 'ineligible')}"
+                     + (f": {reasons}." if reasons else "."))
+    return notes
 
 
 def litellm_yaml(chain: List[core.Candidate], timeout_s: float) -> str:
@@ -128,7 +146,7 @@ def build_routing(results: Any, guard_checks: Optional[List[Any]] = None,
         raise core.ConfigError(f"Chain names candidates missing from results.candidates: {missing}")
     chain = [cands[i] for i in order]
 
-    notes: List[str] = []
+    notes: List[str] = override_notes(results, order) if manual else []
     if dropped:
         notes.append(f"Dropped as dominated (costlier per pass, not more reliable): {', '.join(dropped)}. "
                      "Add one back with --chain if you want an extra fallback for provider outages.")
