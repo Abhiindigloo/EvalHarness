@@ -64,7 +64,7 @@ Pushing a tag runs [`release.yml`](../.github/workflows/release.yml). Nothing is
 
 1. The full test suite.
 2. `tests/check_release_version.py`: the tag matches every version field.
-3. `tests/check_package.py`: both packages hold exactly the approved files, each tracked by git, identical to the source and free of keys, links and dependencies. It then installs the wheel into an empty environment without a package index and checks the version and the 5 skills, runs all 11 tools, and checks that an invalid call is refused and the exit is clean.
+3. `tests/check_package.py`: both packages hold exactly the approved files, each tracked by git, identical to the source and free of keys, links and dependencies. It then installs the wheel into an empty environment without a package index and checks the version and the 8 skills, runs all 13 tools, and checks that an invalid call is refused and the exit is clean.
 
 The third check also runs on every push and pull request. To run it before tagging:
 

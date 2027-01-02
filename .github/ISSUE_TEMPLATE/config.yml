@@ -11,4 +11,4 @@ contact_links:
     about: Quick start, tool reference and limitations.
   - name: Try the hosted demo
     url: https://huggingface.co/spaces/AGIbuild/model-finder-mcp
-    about: All eleven tools, no install. Public or synthetic data only.
+    about: The eleven tools of 1.4.0, no install. Public or synthetic data only.

@@ -15,7 +15,7 @@ How Model Finder handles personal data, mapped to India's Digital Personal Data 
 
 | Component | Where data goes | Indigloo's role | Personal data Indigloo receives |
 |---|---|---|---|
-| Plugin skills (find-model, eval-models, route-models, size-local-model, migrate-model) | Runs on the user's machine. Inputs go only to model providers the user configures. | Software publisher, not a Data Fiduciary for user data. The user's organisation decides purpose and means. | None |
+| Plugin skills (find-model, eval-models, route-models, size-local-model, migrate-model, compare-runs, fix-failures, guard-quality) | Runs on the user's machine. Inputs go only to model providers the user configures. | Software publisher, not a Data Fiduciary for user data. The user's organisation decides purpose and means. | None |
 | Local MCP server (`mcp/server.py`, v1.3.0) | Runs on the user's machine; no network connections. Tool results go to the user's own AI app (and so to that app's model provider) | Software publisher, not a Data Fiduciary | None |
 | Repository and issues (GitHub) | Code download, plus public issues and discussions | Data Fiduciary only for what users choose to post; GitHub acts under its own terms | Whatever a user posts publicly (for example a GitHub username) |
 | Hosted demo on Hugging Face (also used from ChatGPT) | Hugging Face's infrastructure. Public or synthetic data only; the repository tools read a bundled sample project | Operator of the demo. Counsel to confirm the role under the DPDPA | None intended. Hugging Face may log requests under its own policies |

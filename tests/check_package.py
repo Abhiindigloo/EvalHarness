@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from tool_calls import calls  # noqa: E402
 from package_files import SKILL_FILES, SKILLS, holds_secret, source_problems, tracked_files  # noqa: E402
 
-TOOL_COUNT = 11
+TOOL_COUNT = 13
 SDIST_FILES = SKILL_FILES + ("mcp/server.py", "pypi/__init__.py", "README.md", "LICENSE", "pyproject.toml", ".gitignore")
 DIST_INFO = ("METADATA", "WHEEL", "entry_points.txt", "RECORD")  # written by the build, so there is no source to compare
 

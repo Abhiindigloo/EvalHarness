@@ -403,6 +403,67 @@ class WorkspaceTest(ServerCase):
         self.assertEqual(self.root_of(c), other)
         self.refused(c, str(self.repo))
 
+    def scan(self, c, request_id):
+        c.send({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                "params": {"name": "modelfinder_audit_models", "arguments": {}}})
+
+    def test_a_scan_sent_before_the_folder_is_known_waits_for_it(self):
+        c = self.client(self.tmp, roots=True)
+        request = c.recv()
+        self.scan(c, "scan")
+        memory = c.request("tools/call", {"name": "modelfinder_estimate_memory", "arguments": {"params_b": 7, "bits": 4}})
+        self.assertFalse(memory["result"]["isError"])  # only calls that read the project wait
+        c.send({"jsonrpc": "2.0", "id": request["id"], "result": {"roots": [{"uri": self.repo.as_uri()}]}})
+        reply = c.recv()
+        self.assertEqual((reply["id"], Path(reply["result"]["structuredContent"]["root"])), ("scan", self.repo))
+
+    def test_a_client_that_never_names_the_folder_still_gets_an_answer(self):
+        c = self.client(roots=True)
+        self.assertEqual(c.recv()["method"], "roots/list")
+        self.scan(c, 1)
+        self.assertEqual(Path(c.recv(timeout=20)["result"]["structuredContent"]["root"]), self.repo)
+        started = time.monotonic()
+        self.assertEqual(self.root_of(c), self.repo)
+        self.assertLess(time.monotonic() - started, 2, "only the first scan may wait")
+
+    def test_a_waiting_scan_follows_a_folder_change(self):
+        c = self.client(self.tmp, roots=True)
+        c.recv()
+        self.scan(c, "scan")
+        c.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+        self.share(c, self.repo.as_uri())
+        self.assertEqual(Path(c.recv()["result"]["structuredContent"]["root"]), self.repo)
+
+    def test_a_waiting_scan_is_answered_when_the_client_stops_naming_folders(self):
+        c = self.client(roots=True)
+        c.recv()
+        self.scan(c, "scan")
+        c.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+        self.assertEqual(c.recv()["method"], "roots/list")  # asked again, and never answered
+        self.assertEqual(c.recv(timeout=20)["id"], "scan")
+
+    def test_a_waiting_scan_can_be_cancelled(self):
+        c = self.client(self.tmp, roots=True)
+        request = c.recv()
+        self.scan(c, "dropped")
+        self.scan(c, "kept")
+        c.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "dropped"}})
+        c.send({"jsonrpc": "2.0", "id": request["id"], "result": {"roots": [{"uri": self.repo.as_uri()}]}})
+        self.assertEqual(c.recv()["id"], "kept")
+        self.assert_alive(c)
+
+    def test_a_waiting_scan_is_answered_when_the_client_closes_its_end(self):
+        messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                     "params": {"protocolVersion": VERSIONS[0], "capabilities": {"roots": {}}}},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "modelfinder_audit_models", "arguments": {}}}]
+        run = subprocess.run([sys.executable, "-I", str(SERVER)], input="\n".join(map(json.dumps, messages)).encode(),
+                             capture_output=True, timeout=30, cwd=self.repo)
+        last = json.loads(run.stdout.splitlines()[-1])
+        self.assertEqual((last["id"], run.returncode, run.stderr), (1, 0, b""))
+        self.assertEqual(Path(last["result"]["structuredContent"]["root"]), self.repo)
+
     def test_unusable_roots_are_ignored(self):
         c = self.client(roots=True)
         request = c.recv()

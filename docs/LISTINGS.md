@@ -11,7 +11,7 @@ Model Finder runs on the user's computer. Choose **Local** or **stdio** wherever
 | Short description | Find the cheapest AI model that passes your own tests |
 | Transport | `stdio` (local) |
 | Command | `uvx model-finder-mcp` |
-| Contents | 5 skills and 11 read-only MCP tools |
+| Contents | 8 skills and 13 read-only MCP tools |
 | Authentication | None |
 | Runtime dependencies | None (Python 3.9 or later) |
 | License | MIT |
@@ -55,4 +55,4 @@ Submit the `claude-directory` branch, not `main`. `python3 tools/build_claude_di
 ## After each release
 
 1. Update the pinned version on the website and in the hosted demo's `requirements.txt`.
-2. Check that each listing shows the new version, 5 skills and 11 tools.
+2. Check that each listing shows the new version, 8 skills and 13 tools.

@@ -44,7 +44,7 @@ FAKE_SECRET = "sk-ant-" + "Z" * 30
 EXPECTED_TOOLS = {"modelfinder_" + n for n in (
     "audit_models", "draft_eval_examples", "create_eval_config", "validate_eval_config", "check_output",
     "rank_eval_results", "generate_routing", "estimate_cost", "estimate_memory", "scan_sensitive_data",
-    "evidence_report")}
+    "evidence_report", "compare_runs", "explain_failures")}
 
 
 def make_repo(base: Path) -> Path:

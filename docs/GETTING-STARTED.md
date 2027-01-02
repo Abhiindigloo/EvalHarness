@@ -46,7 +46,7 @@ In Claude Code, type these two commands:
 /plugin install model-finder@model-finder
 ```
 
-Restart Claude Code in your project folder. That installs the five skills and the eleven tools.
+Restart Claude Code in your project folder. That installs the eight skills and the thirteen tools.
 
 ### Other assistants
 
