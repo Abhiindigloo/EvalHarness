@@ -24,6 +24,8 @@ from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests"))
+from tool_calls import calls  # noqa: E402
 from package_files import SKILL_FILES, SKILLS, holds_secret, source_problems, tracked_files  # noqa: E402
 
 TOOL_COUNT = 11
@@ -94,7 +96,7 @@ def check_files(wheel: Path, sdist: Path, version: str) -> List[str]:
     return problems
 
 
-def rpc(command: List[str], cwd: Path, env: Dict[str, str], messages: List[dict]) -> Tuple[Dict[int, dict], int, str]:
+def rpc(command: List[str], cwd: Path, env: Dict[str, str], messages: List[dict]) -> Tuple[Dict[str, dict], int, str]:
     """Send every message, close stdin and return ({id: response}, exit code, stderr)."""
     run = subprocess.run(command, input="".join(json.dumps(m) + "\n" for m in messages), cwd=cwd, env=env,
                          capture_output=True, text=True, timeout=60)
@@ -110,30 +112,31 @@ def smoke_test(wheel: Path, version: str) -> List[str]:
         work.mkdir()
         venv.create(env_dir, with_pip=True)
         bin_dir = env_dir / ("Scripts" if os.name == "nt" else "bin")
-        subprocess.run([str(bin_dir / "python"), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+        subprocess.run([str(bin_dir / ("python.exe" if os.name == "nt" else "python")), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
                         "--no-index", "--no-deps", str(wheel.resolve())], check=True)
         # Only what a process needs to start: no API keys, and nothing that points back at this repository.
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
-        calls = [
-            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                                                         "clientInfo": {"name": "check_package", "version": "1"}}},
+        tool_calls = calls()
+        messages = [
+            {"id": "init", "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                              "clientInfo": {"name": "check_package", "version": "1"}}},
             {"method": "notifications/initialized"},
-            {"id": 2, "method": "tools/list"},
-            {"id": 3, "method": "tools/call", "params": {"name": "modelfinder_estimate_memory",
-                                                         "arguments": {"params_b": 7, "bits": 16}}},
-            {"id": 4, "method": "tools/call", "params": {"name": "modelfinder_estimate_memory", "arguments": []}},
+            {"id": "list", "method": "tools/list"},
+            *({"id": name, "method": "tools/call", "params": {"name": name, "arguments": args}} for name, args in tool_calls.items()),
+            {"id": "bad", "method": "tools/call", "params": {"name": "modelfinder_estimate_memory", "arguments": []}},
         ]
-        replies, code, stderr = rpc([str(bin_dir / "model-finder-mcp")], work, env, [{"jsonrpc": "2.0", **c} for c in calls])
-        results = {i: replies.get(i, {}).get("result", {}) for i in (1, 2, 3, 4)}
-        if results[1].get("serverInfo", {}).get("version") != version:
-            problems.append(f"installed server reports {results[1].get('serverInfo')}, expected version {version}")
-        tools = results[2].get("tools", [])
-        if len(tools) != TOOL_COUNT:
-            problems.append(f"installed server lists {len(tools)} tools, expected {TOOL_COUNT}")
+        command = bin_dir / ("model-finder-mcp.exe" if os.name == "nt" else "model-finder-mcp")
+        replies, code, stderr = rpc([str(command)], work, env, [{"jsonrpc": "2.0", **m} for m in messages])
+        results = {m["id"]: replies.get(m["id"], {}).get("result", {}) for m in messages if "id" in m}
+        if results["init"].get("serverInfo", {}).get("version") != version:
+            problems.append(f"installed server reports {results['init'].get('serverInfo')}, expected version {version}")
+        tools = results["list"].get("tools", [])
+        if len(tools) != TOOL_COUNT or {t["name"] for t in tools} != set(tool_calls):
+            problems.append(f"installed server lists {len(tools)} tools, expected {TOOL_COUNT}: {sorted(t['name'] for t in tools)}")
         problems += [f"{t['name']} is not declared read-only" for t in tools if not t.get("annotations", {}).get("readOnlyHint")]
-        if not results[3].get("content") or results[3].get("isError"):
-            problems.append(f"a valid tool call failed: {replies.get(3)}")
-        if not results[4].get("isError"):
+        problems += [f"{name} failed: {replies.get(name)}" for name in tool_calls
+                     if not results[name].get("content") or results[name].get("isError")]
+        if not results["bad"].get("isError"):
             problems.append("a tool call whose arguments are a list was accepted")
         if code != 0 or stderr.strip():
             problems.append(f"server exited with {code}, stderr: {stderr.strip()[:300]!r}")
@@ -169,7 +172,7 @@ def main(argv: List[str]) -> int:
     if problems:
         print("Package check failed:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1
-    print(f"Package check passed: {version}, {TOOL_COUNT} tools, {len(SKILLS)} skills, no dependencies")
+    print(f"Package check passed: {version}, all {TOOL_COUNT} tools ran, {len(SKILLS)} skills, no dependencies")
     for path in (wheel, sdist):
         print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
     return 0
