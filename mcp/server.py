@@ -43,7 +43,7 @@ import make_routing  # noqa: E402
 import estimate_memory  # noqa: E402
 
 SERVER_NAME = "model_finder_mcp"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.4.1"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_TEXT_CHARS = 1_000_000
@@ -142,7 +142,11 @@ class Workspace:
 
     @staticmethod
     def _too_broad(path: Path) -> bool:
-        return path == Path(path.anchor) or path == Path.home().resolve()
+        try:
+            home = Path.home().resolve()
+        except (RuntimeError, OSError):  # the host passed no USERPROFILE or HOME, so there is no home to compare with
+            home = None
+        return path == Path(path.anchor) or path == home
 
     def _unbound_target(self, requested: Any) -> Path:
         if isinstance(requested, str) and 0 < len(requested) < 4096 and Path(requested).is_absolute():
@@ -461,6 +465,13 @@ def _pct(value: Any) -> str:
     return "n/a" if value is None else f"{value:.0%}"
 
 
+def _span(text: Any) -> str:
+    """Text from a repository (file names, references) as one inert code span: on one line, and unable to
+    close the span or a table cell, so it cannot pose as headings, links or instructions of ours."""
+    flat = " ".join(repo_scan.printable(str(text)).split())
+    return "`" + flat.replace("`", "'").replace("|", "\\|") + "`"
+
+
 def _code(text: str, lang: str = "") -> str:
     return f"```{lang}\n{text.rstrip()}\n```"
 
@@ -478,14 +489,14 @@ _TRUNCATED_NOTE = ("**Scan incomplete:** the file limit was reached, so part of 
 
 
 def md_audit(r: Dict[str, Any]) -> str:
-    out = [f"## AI models in {r['root']}", "", _more(r["pagination"]),
+    out = [f"## AI models in {_span(r['root'])}", "", _more(r["pagination"]),
            f"Files scanned: {r['files_scanned']}. Skipped: {r['skipped'] or 'none'}."]
     if r.get("truncated"):
         out.append(_TRUNCATED_NOTE)
     if r["models"]:
         out += ["", "| Model | Provider | Route | Uses | Files | Hard-coded | Locations |", "|---|---|---|---|---|---|---|"]
         for m in r["models"]:
-            locs = ", ".join(m["locations"][:3]) + (" ..." if len(m["locations"]) > 3 else "")
+            locs = ", ".join(map(_span, m["locations"][:3])) + (" ..." if len(m["locations"]) > 3 else "")
             out.append(f"| `{m['id']}` | {m['provider_family']} | {', '.join(m['routes']) or '-'} | {m['occurrences']} | "
                        f"{m['files']} | {'yes' if m['used_as_env_default'] == 0 else 'no (env default)'} | {locs} |")
         notes = sorted({n for m in r["models"] for n in m["notes"] if "latest" in n})
@@ -493,7 +504,7 @@ def md_audit(r: Dict[str, Any]) -> str:
     else:
         out += ["", "No model IDs found for these filters."]
     if r["sdks"]:
-        out += ["", "**AI SDKs:** " + "; ".join(f"`{s['name']}` ({', '.join(s['found_as'])}, {s['files']} files)"
+        out += ["", "**AI SDKs:** " + "; ".join(f"{_span(s['name'])} ({', '.join(s['found_as'])}, {s['files']} files)"
                                                for s in r["sdks"])]
     out += ["", *[f"- {n}" for n in r["notes"]]]
     return "\n".join(out)
@@ -508,9 +519,10 @@ def md_drafts(r: Dict[str, Any]) -> str:
         out.append(_TRUNCATED_NOTE)
     for d in r["drafts"]:
         text = d["input"] if len(d["input"]) <= 600 else d["input"][:600] + " ..."
-        out += ["", f"### {d['id']}", f"Source: `{d['source']}`", "", "> " + text.replace("\n", "\n> ")]
+        # Every kind of line break stays inside the quote: Markdown also ends a line at a lone carriage return.
+        out += ["", f"### {d['id']}", f"Source: {_span(d['source'])}", "", "> " + "\n> ".join(text.splitlines())]
         if d.get("reference_output") is not None:
-            out.append(f"Reference output: `{d['reference_output'][:200]}`")
+            out.append(f"Reference output: {_span(d['reference_output'][:200])}")
         if d["has_template_vars"]:
             out.append(f"Template variables to fill: {', '.join(d['template_vars'])}")
     out += ["", "**Next steps**", *[f"- {s}" for s in r["next_steps"]]]
@@ -962,11 +974,15 @@ class Server:
 
     def _call_tool(self, params: Dict[str, Any]) -> Dict[str, Any]:
         name = params.get("name")
-        tool = BY_NAME.get(name)
+        tool = BY_NAME.get(name) if isinstance(name, str) else None
         if tool is None:
             raise LookupError(f"Unknown tool: {name!r}. Available: {', '.join(BY_NAME)}")
-        args = params.get("arguments") or {}
+        args = params.get("arguments")
+        if args is None:  # absent, or null for "no arguments"
+            args = {}
         if not isinstance(args, dict):
+            # Not `or {}`: that turned every falsey value ([], "", 0, false) into no arguments at all,
+            # so a call whose arguments are of the wrong type was answered as a success.
             return self._error_result("'arguments' must be an object.")
         allowed = set(tool["inputSchema"]["properties"])
         unknown = sorted(set(args) - allowed)
@@ -996,6 +1012,11 @@ class Server:
             print(f"model_finder_mcp: could not render {name}: {type(exc).__name__}", file=sys.stderr)
             return self._error_result("Could not format the result: a field of the input has an unexpected type "
                                       "(for example text where a number is expected in results.json).")
+        try:
+            json.dumps(result, allow_nan=False)
+        except ValueError:
+            # JSON has no NaN or Infinity. Sending one would make the whole reply unreadable to the client.
+            return self._error_result("The input has a number that is not finite (NaN, Infinity or for example 1e999).")
         payload: Dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": False}
         if self.protocol >= "2025-06-18":
             payload["structuredContent"] = result
@@ -1013,9 +1034,12 @@ class Server:
         if method is None:  # a response to one of our requests
             if msg_id is not None and msg_id == self._pending_roots:
                 self._pending_roots = None
-                WORKSPACE.set_client_roots((msg.get("result") or {}).get("roots"))
+                reply = msg.get("result")
+                WORKSPACE.set_client_roots(reply.get("roots") if isinstance(reply, dict) else None)
             return None
         is_notification = "id" not in msg
+        if not isinstance(msg_id, (str, int, type(None))) and not (isinstance(msg_id, float) and msg_id.is_integer()):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: id must be a string or an integer"}}
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         try:
             if method == "initialize":
@@ -1052,11 +1076,28 @@ class Server:
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
+class _ClientGone(Exception):
+    """The client closed its end of stdout: nobody is left to answer."""
+
+
 def _writer(stream: Any) -> Callable[[Any], None]:
     def write(message: Any) -> None:
-        stream.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
-        stream.flush()
+        data = (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            stream.write(data)
+            stream.flush()
+        except OSError:  # BrokenPipeError, or EINVAL on Windows
+            raise _ClientGone from None
     return write
+
+
+def _parse(line: bytes) -> Any:
+    """One message as JSON. ValueError for anything unreadable: bad UTF-8, malformed JSON, a number with too
+    many digits for Python to convert, or nesting too deep (RecursionError, which used to end the process)."""
+    try:
+        return json.loads(line.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
 
 
 def serve(stdin: Any = None, stdout: Any = None) -> int:
@@ -1075,14 +1116,17 @@ def serve(stdin: Any = None, stdout: Any = None) -> int:
         if not line.strip():
             continue
         try:
-            msg = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            msg = _parse(line)
+        except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
             write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
             continue
         if isinstance(msg, list):  # JSON-RPC batch (older protocol revisions)
+            if not msg:
+                write({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+                continue
             replies = [r for r in (_safe_handle(server, m) for m in msg) if r is not None]
-            if replies:
-                write(replies if len(replies) > 1 else replies[0])
+            if replies:  # JSON-RPC 2.0: a batch is answered with an array, even when it holds one reply
+                write(replies)
             continue
         reply = _safe_handle(server, msg)
         if reply is not None:
@@ -1093,6 +1137,8 @@ def _safe_handle(server: "Server", msg: Any) -> Optional[Dict[str, Any]]:
     """server.handle that never raises: one bad message must not end the process for the whole session."""
     try:
         return server.handle(msg)
+    except _ClientGone:
+        raise
     except Exception as exc:
         print(f"model_finder_mcp: internal error handling a message: {type(exc).__name__}", file=sys.stderr)
         if isinstance(msg, dict) and msg.get("method") is not None and "id" in msg:
@@ -1111,7 +1157,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if len(argv) > 1 and argv[1] == "--version":
         print(f"{SERVER_NAME} {SERVER_VERSION}")
         return 0
-    return serve()
+    try:
+        return serve()
+    except KeyboardInterrupt:  # Ctrl-C in the terminal the host runs in
+        return 130
+    except _ClientGone:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # so the flush at exit cannot fail again
+        return 0
 
 
 if __name__ == "__main__":

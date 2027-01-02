@@ -160,7 +160,7 @@ class McpProtocolTest(unittest.TestCase):
         try:
             init = c.initialize("2025-06-18")
             self.assertEqual(init["protocolVersion"], "2025-06-18")
-            manifest_version = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
+            manifest_version = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
             self.assertEqual(init["serverInfo"], {"name": "model_finder_mcp", "title": "Model Finder",
                                                  "version": manifest_version})
             self.assertIn("tools", init["capabilities"])
@@ -229,6 +229,13 @@ class McpProtocolTest(unittest.TestCase):
                 self.assertTrue(res["isError"], args)
                 self.assertIn(expect, res["content"][0]["text"])
             self.assertFalse(c.call("modelfinder_create_eval_config", {"candidates": [cand], "examples": [ex]})["isError"])
+            # "arguments" of the wrong type is refused, falsey values included; absent or null means none.
+            for bad in ([], "", 0, False, [1], "abc", 5, True):
+                res = c.call("modelfinder_audit_models", bad)
+                self.assertTrue(res["isError"], repr(bad))
+                self.assertIn("'arguments' must be an object", res["content"][0]["text"])
+            self.assertFalse(c.call("modelfinder_audit_models", None)["isError"])
+            self.assertFalse(c.request("tools/call", {"name": "modelfinder_audit_models"})["result"]["isError"])
             # Whole-valued floats are integers in JSON Schema; fractional values and booleans are not.
             self.assertFalse(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.0})["isError"])
             self.assertTrue(c.call("modelfinder_estimate_memory", {"params_b": 7, "bits": 16, "concurrency": 1.5})["isError"])
@@ -714,7 +721,7 @@ class RepoScanTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
 
     def test_line_numbers_ignore_unusual_line_breaks(self):
-        (self.repo / "app" / "paged.py").write_text('A = 1\x0cB = 2\u2028C = 3\nMODEL = "gpt-4.1-mini"\n')
+        (self.repo / "app" / "paged.py").write_text('A = 1\x0cB = 2\u2028C = 3\nMODEL = "gpt-4.1-mini"\n', encoding="utf-8")
         models = {m["id"]: m for m in scan.audit_models(self.repo)["models"]}
         self.assertIn("app/paged.py:2", models["gpt-4.1-mini"]["locations"])
 
@@ -792,7 +799,7 @@ class HelpersTest(unittest.TestCase):
             core.estimate_monthly_cost(-1, 1, 1, 1, 1)
 
     def test_parse_config_and_placeholders(self):
-        cfg = json.loads((SKILLS / "eval-models/assets/example-config.json").read_text())
+        cfg = json.loads((SKILLS / "eval-models/assets/example-config.json").read_text(encoding="utf-8"))
         with self.assertRaises(core.ConfigError):
             evalmod.parse_config(cfg)
         with self.assertRaises(core.ConfigError):
@@ -814,17 +821,17 @@ class McpPackagingTest(unittest.TestCase):
         return text
 
     def test_launch_configs_point_at_server(self):
-        mcp = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["model-finder"]
+        mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["model-finder"]
         # Claude directory rule: run a file in the plugin with plain arguments and a full ${CLAUDE_PLUGIN_ROOT} path.
         self.assertEqual(mcp["command"], "python3")
         self.assertEqual(mcp["args"], ["${CLAUDE_PLUGIN_ROOT}/mcp/server.py"])
         self.assertTrue(Path(self._expand(mcp["args"][0], {"${CLAUDE_PLUGIN_ROOT}": str(ROOT)})).is_file())
         for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json"):
-            self.assertEqual(json.loads((ROOT / rel).read_text())["mcpServers"], "./.mcp.json", rel)
+            self.assertEqual(json.loads((ROOT / rel).read_text(encoding="utf-8"))["mcpServers"], "./.mcp.json", rel)
         # The root .mcp.json would also load as a project config for people working inside this repo: keep it off there.
-        settings = json.loads((ROOT / ".claude/settings.json").read_text())
+        settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
         self.assertIn("model-finder", settings["disabledMcpjsonServers"])
-        gem = json.loads((ROOT / "gemini-extension.json").read_text())["mcpServers"]["model-finder"]
+        gem = json.loads((ROOT / "gemini-extension.json").read_text(encoding="utf-8"))["mcpServers"]["model-finder"]
         path = self._expand(gem["args"][0], {"${extensionPath}": str(ROOT), "${/}": os.sep})
         self.assertTrue(Path(path).is_file())
         self.assertEqual(gem["env"]["MODEL_FINDER_ROOT"], "${workspacePath}")
@@ -836,17 +843,17 @@ class McpPackagingTest(unittest.TestCase):
         Cursor does not expand ${PLUGIN_ROOT} and Codex does not expand ${CLAUDE_PLUGIN_ROOT}, so the command is
         a plugin-relative ./ path with no variables, which the Agent Plugins spec resolves against the plugin root.
         """
-        doc = json.loads((ROOT / "mcp.json").read_text())
+        doc = json.loads((ROOT / "mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(set(doc), {"$schema", "mcpServers"})
         server = doc["mcpServers"]["model-finder"]
         self.assertEqual(server, {"type": "stdio", "command": "./mcp/server.py"})
         self.assertNotIn("${", json.dumps(doc))
-        self.assertTrue(SERVER.read_text().startswith("#!/usr/bin/env python3\n"))
+        self.assertTrue(SERVER.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3\n"))
         if os.name != "nt":
             self.assertTrue(os.access(SERVER, os.X_OK), "mcp/server.py must be executable (git mode 100755)")
-        interface = json.loads((ROOT / "plugin.json").read_text())["extensions"]["com.openai"]["interface"]
+        interface = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["extensions"]["com.openai"]["interface"]
         for rel in [interface["logo"], interface["composerIcon"],
-                    *json.loads((ROOT / ".codex-plugin/plugin.json").read_text())["interface"].values()]:
+                    *json.loads((ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["interface"].values()]:
             if isinstance(rel, str) and rel.endswith(".png"):
                 self.assertTrue(rel.startswith("./"), f"{rel}: Codex ignores asset paths without ./")
                 self.assertTrue((ROOT / rel).is_file(), rel)
@@ -855,20 +862,20 @@ class McpPackagingTest(unittest.TestCase):
 
     def test_versions_license_and_listing_fields(self):
         server_version = None
-        for line in SERVER.read_text().splitlines():
+        for line in SERVER.read_text(encoding="utf-8").splitlines():
             if line.startswith("SERVER_VERSION"):
                 server_version = line.split('"')[1]
-        versions = {json.loads((ROOT / rel).read_text())["version"] for rel in (
+        versions = {json.loads((ROOT / rel).read_text(encoding="utf-8"))["version"] for rel in (
             ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
             "gemini-extension.json", "plugin.json", "server.json")}
-        versions.add(json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())["plugins"][0]["version"])
+        versions.add(json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"])
         self.assertEqual(versions, {server_version})
         checker = subprocess.run([sys.executable, str(ROOT / "tests/check_release_version.py"), server_version],
                                  capture_output=True, text=True)
         self.assertEqual(checker.returncode, 0, checker.stderr)
-        self.assertIn(f"## {server_version}", (ROOT / "CHANGELOG.md").read_text())
-        self.assertTrue((ROOT / "LICENSE").read_text().startswith("MIT License"))
-        claude = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
+        self.assertIn(f"## {server_version}", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertTrue((ROOT / "LICENSE").read_text(encoding="utf-8").startswith("MIT License"))
+        claude = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(claude["license"], "MIT")
         self.assertTrue((ROOT / claude["icon"]).is_file())
         # The Claude directory does not read these fields (its listing form holds the links), so they stay out.
@@ -885,26 +892,41 @@ class McpPackagingTest(unittest.TestCase):
 
     def test_listing_links_point_to_files_in_this_repo(self):
         repo = "https://github.com/Abhiindigloo/EvalHarness/blob/main/"
-        codex = json.loads((ROOT / ".codex-plugin/plugin.json").read_text())["interface"]
+        codex = json.loads((ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["interface"]
         links = [codex[k] for k in ("supportURL", "privacyPolicyURL", "termsOfServiceURL")]
         for link in links:
             self.assertTrue(link.startswith(repo), link)
             self.assertTrue((ROOT / link[len(repo):]).is_file(), f"{link} points to a missing file")
 
+    def test_readme_links_work_on_pypi(self):
+        """PyPI shows README.md as the project page, where a relative link leads nowhere. Every link into this
+        repository must be absolute and point at a file that exists."""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        targets = re.findall(r'(?:src|href)="([^"]+)"', readme) + re.findall(r"\]\(([^)\s]+)\)", readme)
+        self.assertEqual([t for t in targets if not t.startswith(("https://", "#"))], [])
+        for target in targets:
+            match = re.match(r"https://(?:github\.com/Abhiindigloo/EvalHarness/(?:blob|tree)|raw\.githubusercontent\.com/"
+                             r"Abhiindigloo/EvalHarness)/main/([^#?]+)", target)
+            if match:
+                self.assertTrue((ROOT / match.group(1)).exists(), target)
+        headings = {re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.+)$", readme, re.M)}
+        for anchor in (t[1:] for t in targets if t.startswith("#")):
+            self.assertIn(anchor, headings)
+
     def test_registry_and_pypi_metadata(self):
         """server.json (MCP Registry), pyproject.toml (PyPI) and the README ownership marker agree."""
-        reg = json.loads((ROOT / "server.json").read_text())
+        reg = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
         self.assertEqual(reg["name"], "co.indigloo/model-finder")  # verified by a DNS TXT record on indigloo.co
         self.assertLessEqual(len(reg["description"]), 100)
         pkg = reg["packages"][0]
         self.assertEqual((pkg["registryType"], pkg["identifier"], pkg["transport"]["type"]),
                          ("pypi", "model-finder-mcp", "stdio"))
-        self.assertIn(f"mcp-name: {reg['name']}", (ROOT / "README.md").read_text())
-        pyproject = (ROOT / "pyproject.toml").read_text()
+        self.assertIn(f"mcp-name: {reg['name']}", (ROOT / "README.md").read_text(encoding="utf-8"))
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('name = "model-finder-mcp"', pyproject)
         self.assertIn('model-finder-mcp = "model_finder_mcp.server:main"', pyproject)
         self.assertIn("dependencies = []", pyproject)
-        glama = json.loads((ROOT / "glama.json").read_text())
+        glama = json.loads((ROOT / "glama.json").read_text(encoding="utf-8"))
         self.assertEqual(glama["maintainers"], ["Abhiindigloo"])
 
     def test_cursor_install_link_runs_the_pypi_package(self):
@@ -912,11 +934,11 @@ class McpPackagingTest(unittest.TestCase):
         import base64
         import re
         import urllib.parse
-        readme = (ROOT / "README.md").read_text()
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         encoded = re.findall(r"https://cursor\.com/en/install-mcp\?name=model-finder&config=([A-Za-z0-9%+/=]+)\)", readme)
         self.assertEqual(len(encoded), 1, "expected exactly one Cursor install link in README.md")
         config = json.loads(base64.b64decode(urllib.parse.unquote(encoded[0])))
-        version = json.loads((ROOT / "server.json").read_text())["version"]
+        version = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))["version"]
         self.assertEqual(config["command"], "uvx")
         self.assertEqual(config["args"], [f"model-finder-mcp=={version}"])
         self.assertEqual(config["env"], {"MODEL_FINDER_ROOT": "${workspaceFolder}"})
@@ -943,9 +965,9 @@ class McpPackagingTest(unittest.TestCase):
 
     def test_policies_are_final_and_complete(self):
         """Listing pages: privacy (collection, use, retention), terms, security reporting; no draft markers."""
-        privacy = (ROOT / "PRIVACY.md").read_text()
-        terms = (ROOT / "TERMS.md").read_text()
-        security = (ROOT / "SECURITY.md").read_text()
+        privacy = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+        terms = (ROOT / "TERMS.md").read_text(encoding="utf-8")
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
         for doc, name in ((privacy, "PRIVACY"), (terms, "TERMS")):
             self.assertNotIn("Draft", doc, name)
             self.assertIn("Effective date:", doc, name)
@@ -970,7 +992,7 @@ class McpPackagingTest(unittest.TestCase):
 
     def test_server_and_scanner_make_no_network_calls(self):
         for path in (SERVER, SKILLS / "eval-models/scripts/repo_scan.py"):
-            source = path.read_text()
+            source = path.read_text(encoding="utf-8")
             for forbidden in ("call_model", "_post_json", "urlopen", "import socket", "http.client", "import requests"):
                 self.assertNotIn(forbidden, source, f"{path.name} references {forbidden}")
 

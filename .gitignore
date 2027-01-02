@@ -23,3 +23,8 @@ secrets.json
 dist/
 build/
 *.egg-info/
+
+# Coverage data (development only)
+.coverage
+.coverage.*
+htmlcov/

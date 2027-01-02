@@ -1,7 +1,7 @@
 # Terms of Use
 
 **Model Finder** — published by Indigloo Softwares Private Limited ("Indigloo", "we"), a company incorporated in India.
-Effective date: 17 October 2026.
+Effective date: 24 December 2026.
 
 By installing or using Model Finder you agree to these terms. If you use it on behalf of an organisation, you agree for that organisation.
 
@@ -15,7 +15,7 @@ Model Finder helps you choose AI models. It recommends candidates, audits the mo
 
 - It never changes your active model, deploys anything or starts a service.
 - The local MCP server makes no network connections and writes no files.
-- Indigloo does not operate a hosted service, accounts or paid plans for Model Finder. The software is free.
+- Indigloo also operates one free hosted demo on Hugging Face, for public or synthetic data only. It is separate from the software you install and has its own [terms](https://huggingface.co/spaces/AGIbuild/model-finder-mcp/blob/main/TERMS.md). Model Finder has no accounts or paid plans.
 
 ## 3. Outputs are estimates, not guarantees
 

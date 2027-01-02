@@ -25,7 +25,7 @@ A JSON object. Unknown top-level fields are ignored.
 | `api_key_env` | Name of the environment variable holding the key (UPPER_SNAKE). Required except for keyless `openai_compatible` local servers. |
 | `base_url` | Optional for anthropic/openai/gemini (defaults to the official API); required for `openai_compatible`. HTTPS only, except `http://localhost` or loopback IPs. No credentials, query strings, or fragments. |
 | `price_per_million` | `null`, or `{"input", "output", "cached_input"?, "source", "checked"}` in USD per million tokens. `source` and `checked` are required. |
-| `lifecycle` | `null`, or `{"retires_on": "YYYY-MM-DD", "source", "checked": "YYYY-MM-DD"}` from the provider's official deprecations page for this exact route. All three are required. `"retires_on": null` records that the page was checked and announces no retirement date. The tool never looks dates up or guesses them. |
+| `lifecycle` | `null`, or `{"retires_on": "YYYY-MM-DD", "source", "checked": "YYYY-MM-DD"}` from the provider's official deprecations page for this exact route. All three are required. `"retires_on": null` records that the page was checked and announces no retirement date. The tool never looks dates up or guesses them. `source` must be the web address of that page, and `checked` cannot be in the future. A check older than 90 days still counts, and the reason says to check the page again. |
 
 Fields named `api_key`, `key`, `token`, `secret`, or `authorization` are rejected so keys never live in the file.
 

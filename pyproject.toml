@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "model-finder-mcp"
-version = "1.4.0"
+version = "1.4.1"
 description = "Local MCP server: find the cheapest AI model that passes your own tests"
 readme = "README.md"
 license = "MIT"
@@ -37,4 +37,5 @@ bypass-selection = true
 "skills" = "model_finder_mcp/skills"
 
 [tool.hatch.build.targets.sdist]
-include = ["mcp/server.py", "skills/**", "pypi/**", "README.md", "LICENSE", "pyproject.toml"]
+# A leading slash anchors the path: a bare "README.md" also matched every README in docs/, evaluations/ and tools/.
+include = ["/mcp/server.py", "/skills/**", "/pypi/**", "/README.md", "/LICENSE", "/pyproject.toml"]
