@@ -1211,11 +1211,15 @@ _SECRET_RES = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
 ]
-_CARD_RE = re.compile(r"(?<![\d.])\d(?:[ -]?\d){12,18}(?![\d.])")
-_AADHAAR_RE = re.compile(r"(?<![\d.])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\d.])")
+# A number is skipped when it is part of a longer one or of a decimal (3.4111, 4111.5). A full stop that ends
+# a sentence or an abbreviation ("card no.4111 ... 1111.") is punctuation and must not hide the number.
+_NUMBER_START = r"(?:(?<![\d.])|(?<=[^\W\d_]\.))"
+_NUMBER_END = r"(?!\.?\d)"
+_CARD_RE = re.compile(_NUMBER_START + r"\d(?:[ -]?\d){12,18}" + _NUMBER_END)
+_AADHAAR_RE = re.compile(_NUMBER_START + r"[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}" + _NUMBER_END)
 _PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
-_UPI_RE = re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}(?![\w.@-])")
+_UPI_RE = re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}(?![\w@]|[.-]\w)")
 _MOBILE_RE = re.compile(r"(?<![\d+])(?:\+91[ -]?|91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)")
 
 # Verhoeff checksum tables (used by Aadhaar).

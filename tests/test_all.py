@@ -1067,6 +1067,23 @@ class SensitiveDataTest(unittest.TestCase):
                      "order 1234567890", "version 2.5.1", "date 2026-03-03"):
             self.assertEqual(core.detect_sensitive(text), {}, text)
 
+    def test_punctuation_next_to_a_value_does_not_hide_it(self):
+        # A full stop after a card, Aadhaar or UPI ID used to hide it (reported by ANG skills on 1.4.0).
+        aadhaar = f"{AADHAAR[:4]} {AADHAAR[4:8]} {AADHAAR[8:]}"
+        values = {"payment_card": "4111 1111 1111 1111", "aadhaar": aadhaar, "pan": "ABCPE1234F",
+                  "email": "raj.k@example.co.in", "upi_id": "raj.k@okaxis", "indian_mobile": "98765 43210",
+                  "secret": "AKIAABCDEFGHIJKLMNOP"}
+        for category, value in values.items():
+            for text in (f"It is {value}.", f"It is {value}.\nNext line", f"It is {value}. Next", f"It is {value}...",
+                         f"It is {value},", f"({value})", f'"{value}"', f"{value}!", f"no.{value} on file"):
+                self.assertEqual(core.detect_sensitive(text), {category: 1}, (category, text.replace(value, "<value>")))
+
+    def test_decimal_numbers_are_not_identifiers(self):
+        compact_card = "4111111111111111"
+        for digits in (compact_card, AADHAAR):
+            for text in (f"3.{digits}", f"{digits}.5", f"0.{digits}.", f".{digits}"):
+                self.assertEqual(core.detect_sensitive(text), {}, text)
+
     def _cfg(self, url: str, text: str) -> Path:
         cfg = {"settings": {"max_output_tokens": 50, "timeout_s": 5},
                "candidates": [{"id": "cheap", "provider": "openai_compatible", "model": "cheap",
