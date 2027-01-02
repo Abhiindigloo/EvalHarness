@@ -48,10 +48,16 @@ class PackageCheckTest(unittest.TestCase):
     def test_correct_packages_pass(self):
         self.assertEqual(self.problems(), [])
 
-    def test_approved_list_matches_the_skills_folder(self):
-        on_disk = {p.relative_to(ROOT).as_posix() for p in (ROOT / "skills").rglob("*")
-                   if p.is_file() and "__pycache__" not in p.parts}
-        self.assertEqual(on_disk, set(checker.SKILL_FILES))
+    def test_approved_list_matches_the_tracked_skill_files(self):
+        tracked = checker.tracked_files(ROOT)
+        if tracked is None:
+            self.skipTest("not a git checkout")
+        self.assertEqual({rel for rel in tracked if rel.startswith("skills/")}, set(checker.SKILL_FILES))
+
+    def test_keys_in_a_package_are_refused_without_being_shown(self):
+        key = b"sk-ant-" + b"Q" * 40
+        self.wheel[f"{self.info}/RECORD"] = key
+        self.assertEqual(self.problems(), [f"wheel: {self.info}/RECORD contains what looks like a key"])
 
     def test_extra_files_are_refused(self):
         self.wheel["model_finder_mcp/skills/eval-models/.env"] = b"KEY=value"

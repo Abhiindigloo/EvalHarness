@@ -64,7 +64,7 @@ Pushing a tag runs [`release.yml`](../.github/workflows/release.yml). Nothing is
 
 1. The full test suite.
 2. `tests/check_release_version.py`: the tag matches every version field.
-3. `tests/check_package.py`: both packages hold exactly the approved files, each identical to the source, with no dependencies. It then installs the wheel into an empty environment without a package index and checks the version, the 11 tools, the 5 skills, a valid call, a refused invalid call and a clean exit.
+3. `tests/check_package.py`: both packages hold exactly the approved files, each tracked by git, identical to the source and free of keys, links and dependencies. It then installs the wheel into an empty environment without a package index and checks the version, the 11 tools, the 5 skills, a valid call, a refused invalid call and a clean exit.
 
 The third check also runs on every push and pull request. To run it before tagging:
 
@@ -73,7 +73,7 @@ python3 -m pip install build==1.3.0
 rm -rf dist && python3 -m build && python3 tests/check_package.py dist
 ```
 
-To ship a new file, add it to the approved list in `tests/check_package.py`.
+To ship a new file, add it to the approved list in `tools/package_files.py`.
 
 After publishing, run checks 1 and 2 above on the new version, and confirm that the MCP Registry lists it:
 

@@ -3,8 +3,9 @@
 
     python -m build && python tests/check_package.py dist
 
-Fails if a package holds a file that is not on the approved list below, misses one, differs from the source tree,
-declares a dependency, or does not work once installed. Standard library only; the install uses no package index.
+Fails if a package holds a file that is not on the approved list (tools/package_files.py), misses one, differs from
+the source tree, contains a key, declares a dependency, or does not work once installed. Standard library only; the
+install uses no package index.
 """
 from __future__ import annotations
 
@@ -22,28 +23,9 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from package_files import SKILL_FILES, SKILLS, holds_secret, source_problems, tracked_files  # noqa: E402
 
-# The approved package contents. Adding a file to the package means adding it here, on purpose.
-SKILL_FILES = (
-    "skills/eval-models/SKILL.md",
-    "skills/eval-models/assets/example-config.json",
-    "skills/eval-models/references/config-schema.md",
-    "skills/eval-models/scripts/eval_models.py",
-    "skills/eval-models/scripts/mf_core.py",
-    "skills/eval-models/scripts/repo_scan.py",
-    "skills/find-model/SKILL.md",
-    "skills/find-model/references/analytics.md",
-    "skills/find-model/references/coding-tasks.md",
-    "skills/find-model/references/selection-rubric.md",
-    "skills/migrate-model/SKILL.md",
-    "skills/route-models/SKILL.md",
-    "skills/route-models/assets/router.py",
-    "skills/route-models/scripts/make_routing.py",
-    "skills/route-models/scripts/mf_core.py",
-    "skills/size-local-model/SKILL.md",
-    "skills/size-local-model/scripts/estimate_memory.py",
-)
-SKILLS = {"eval-models", "find-model", "migrate-model", "route-models", "size-local-model"}
 TOOL_COUNT = 11
 SDIST_FILES = SKILL_FILES + ("mcp/server.py", "pypi/__init__.py", "README.md", "LICENSE", "pyproject.toml", ".gitignore")
 DIST_INFO = ("METADATA", "WHEEL", "entry_points.txt", "RECORD")  # written by the build, so there is no source to compare
@@ -84,6 +66,7 @@ def compare(label: str, files: Dict[str, bytes], sources: Dict[str, str], genera
     problems += [f"{label}: missing file {name}" for name in sorted(expected - set(files))]
     problems += [f"{label}: {name} differs from {rel}" for name, rel in sorted(sources.items())
                  if name in files and files[name] != (ROOT / rel).read_bytes()]
+    problems += [f"{label}: {name} contains what looks like a key" for name in sorted(files) if holds_secret(files[name])]
     return problems
 
 
@@ -101,7 +84,7 @@ def check_files(wheel: Path, sdist: Path, version: str) -> List[str]:
     """Every problem with the contents of the two packages."""
     info, top = f"model_finder_mcp-{version}.dist-info", f"model_finder_mcp-{version}"
     files, problems = read_wheel(wheel)
-    problems = [f"wheel: {p}" for p in problems]
+    problems = [f"source: {p}" for p in source_problems(ROOT, SDIST_FILES)] + [f"wheel: {p}" for p in problems]
     problems += compare("wheel", files, wheel_sources(version), [f"{info}/{name}" for name in DIST_INFO])
     problems += check_metadata("wheel", files.get(f"{info}/METADATA", b""), version)
     files, odd = read_sdist(sdist)

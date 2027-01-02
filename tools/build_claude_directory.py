@@ -4,7 +4,8 @@
     python3 tools/build_claude_directory.py OUTPUT_FOLDER
 
 The directory scans every file next to the plugin, so tests, fixtures, videos and build files cause refusals.
-This copies only what an installed plugin needs. It writes nothing outside OUTPUT_FOLDER, which must be new or empty.
+This copies only approved files that git tracks (see package_files.py), refuses links and keys, and writes nothing
+outside OUTPUT_FOLDER, which must be new or empty.
 Rules: https://claude.com/docs/plugins/pre-submission-checklist
 """
 from __future__ import annotations
@@ -16,9 +17,12 @@ import sys
 from pathlib import Path
 from typing import List
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (".claude-plugin/plugin.json", ".claude-plugin/icon.png", ".mcp.json", "mcp/server.py", "LICENSE",
-         "PRIVACY.md", "TERMS.md", "SECURITY.md", "SUPPORT.md", "DATA-PROTECTION.md")
+         "PRIVACY.md", "TERMS.md", "SECURITY.md", "SUPPORT.md", "DATA-PROTECTION.md", *package_files.SKILL_FILES)
 README = "tools/claude-directory/README.md"
 
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"}
@@ -38,17 +42,14 @@ def build(out: Path) -> None:
     """Copy the plugin's own files into `out`."""
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError(f"{out} already exists and is not an empty folder")
-    # Copying follows links, so a link could publish a file from outside the plugin.
-    sources = [ROOT / rel for rel in (*FILES, README)] + [ROOT / "skills", *(ROOT / "skills").rglob("*")]
-    links = [p.relative_to(ROOT).as_posix() for p in sources if p.is_symlink()]
-    if links:
-        raise ValueError(f"symbolic links are not accepted: {', '.join(links)}")
+    problems = package_files.source_problems(ROOT, (*FILES, README))
+    if problems:
+        raise ValueError("; ".join(problems))
     out.mkdir(parents=True, exist_ok=True)
     for rel in FILES:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, out / rel)
     shutil.copyfile(ROOT / README, out / "README.md")
-    shutil.copytree(ROOT / "skills", out / "skills", ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".*"))
 
 
 def check(out: Path) -> List[str]:
