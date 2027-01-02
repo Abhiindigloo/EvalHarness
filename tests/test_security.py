@@ -241,7 +241,8 @@ class HostileRepositoryTest(ServerCase):
 
     def test_examples_with_personal_data_or_keys_are_dropped_and_only_counted(self):
         private = {"email": "person.name@example.com", "payment_card": "4111 1111 1111 1111", "pan": "ABCPE1234F",
-                   "indian_mobile": "+91 98765 43210", "secret": "sk-ant-" + "Z" * 40}
+                   "indian_mobile": "+91 98765 43210", "secret": "sk-ant-" + "Z" * 40,
+                   "passport": "passport no A1234567", "bank_account": "a/c 50100234567890", "medical_record_id": "MRN: orth-112233"}
         for kind, value in private.items():
             self.write(f"evals/{kind}.json", json.dumps({"input": f"Contact {value} today", "expected": "ok"}))
         self.write("evals/in_reference.json", json.dumps({"input": "harmless", "expected": private["secret"]}))

@@ -1199,7 +1199,8 @@ def run_checks(text: str, checks: List[Dict[str, Any]]) -> List[str]:
 # so the guard itself cannot leak what it finds. Pattern matching is a
 # safeguard, not a guarantee: names, addresses and free-text personal details
 # are not detected, and some matches may be false positives.
-PERSONAL_CATEGORIES = ("aadhaar", "pan", "gstin", "payment_card", "email", "upi_id", "indian_mobile")
+PERSONAL_CATEGORIES = ("aadhaar", "pan", "gstin", "payment_card", "passport", "bank_account",
+                       "medical_record_id", "email", "upi_id", "indian_mobile")
 SECRET_CATEGORY = "secret"
 MAX_SCAN_CHARS = 1_000_000
 
@@ -1209,6 +1210,8 @@ _SECRET_RES = [
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
     re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
 ]
 # A number is skipped when it is part of a longer one or of a decimal (3.4111, 4111.5). A full stop that ends
@@ -1216,6 +1219,18 @@ _SECRET_RES = [
 _NUMBER_START = r"(?:(?<![\d.])|(?<=[^\W\d_]\.))"
 _NUMBER_END = r"(?!\.?\d)"
 _CARD_RE = re.compile(_NUMBER_START + r"\d(?:[ -]?\d){12,18}" + _NUMBER_END)
+# The same number grouped as it is printed, so that an expiry date, a CVV or another number beside it does not hide
+# it. The lookahead tries every position, which finds a card that follows an Aadhaar number.
+_CARD_PRINTED_RE = re.compile(
+    _NUMBER_START + r"(?=(?P<value>(?:(?:[3-6]\d|2[2-7]|8[12])\d{2}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}|3\d{3}[ -]?\d{6}[ -]?\d{4,5})"
+    + _NUMBER_END + "))")
+# Numbers without a checksum are only reported next to their label: "a/c 501...", {"passport_no": "A123..."}.
+_LABEL_NUMBER = r"(?:[ _-]?(?:number|num|no))?(?: is)?[\s\"'\\:#=.-]{0,5}"
+_PASSPORT_RE = re.compile(r"\bpassport" + _LABEL_NUMBER + r"(?P<value>[A-Z]\d{7})(?!\w)", re.I)
+_BANK_ACCOUNT_RE = re.compile(r"\b(?:a/c|acct|account)" + _LABEL_NUMBER
+                              + r"(?P<value>\d{9,18}|\d{3,6}(?:[ -]\d{3,6}){1,5})(?!\d)", re.I)
+_MEDICAL_ID_RE = re.compile(r"\b(?:mrn|uhid|patient[ _-]?id)(?!\w)" + _LABEL_NUMBER
+                            + r"(?P<value>[A-Z0-9][A-Z0-9/-]{3,31})(?!\w)", re.I)
 _AADHAAR_RE = re.compile(_NUMBER_START + r"[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}" + _NUMBER_END)
 _PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b")
 _GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
@@ -1280,10 +1295,13 @@ def detect_sensitive(text: str) -> Dict[str, int]:
 
     def take(pattern: "re.Pattern[str]", category: str, check=None) -> None:
         nonlocal work
-        spans = []
+        spans: List[tuple] = []
+        group = "value" if "value" in pattern.groupindex else 0
         for match in pattern.finditer(work):
-            if check is None or check(re.sub(r"[ -]", "", match.group(0))):
-                spans.append(match.span())
+            if spans and match.start(group) < spans[-1][1]:
+                continue  # overlaps the value just found
+            if check is None or check(re.sub(r"[ -]", "", match.group(group))):
+                spans.append(match.span(group))
         if spans:
             found[category] = found.get(category, 0) + len(spans)
             chars = list(work)
@@ -1294,7 +1312,11 @@ def detect_sensitive(text: str) -> Dict[str, int]:
     for pattern in _SECRET_RES:
         take(pattern, SECRET_CATEGORY)
     take(_CARD_RE, "payment_card", lambda d: 13 <= len(d) <= 19 and len(set(d)) > 1 and luhn_valid(d))
+    take(_CARD_PRINTED_RE, "payment_card", lambda d: len(set(d)) > 1 and luhn_valid(d))
     take(_AADHAAR_RE, "aadhaar", lambda d: len(d) == 12 and verhoeff_valid(d))
+    take(_PASSPORT_RE, "passport")
+    take(_BANK_ACCOUNT_RE, "bank_account", lambda d: len(d) >= 9)
+    take(_MEDICAL_ID_RE, "medical_record_id", lambda d: sum(c.isdigit() for c in d) >= 4)
     take(_GSTIN_RE, "gstin", gstin_valid)
     take(_PAN_RE, "pan")
     take(_EMAIL_RE, "email")
