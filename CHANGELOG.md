@@ -7,6 +7,8 @@
 - **Privacy, terms and data protection**: they now cover the hosted demo on Hugging Face. They said Indigloo ran no hosted service.
 - **SECURITY.md**: 1.4.x is the supported version, and the hosted demo and website are in scope.
 - **README**: lists the hosted demo. Both logos are now under 256 KiB.
+- **Release checks**: `tests/check_package.py` checks both built packages against an approved file list and runs the server from the installed wheel. It runs on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
+- **Release verification**: `docs/RELEASE-VERIFICATION.md` explains how to check a release with PyPI provenance, checksums, the source commit or a rebuild.
 
 ## 1.4.0 (2026-12-16)
 

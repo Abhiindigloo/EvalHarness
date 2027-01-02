@@ -290,7 +290,7 @@ Model Finder is free and MIT-licensed. If it saves you money on model calls, you
 ## Releases
 
 1. Bump the version everywhere (`python3 tests/check_release_version.py` lists any field that differs) and add a CHANGELOG entry.
-2. Push a tag `vX.Y.Z`. `release.yml` runs the tests, checks the versions, builds the package, publishes it to PyPI with trusted publishing, then publishes `server.json` to the official MCP Registry.
+2. Push a tag `vX.Y.Z`. `release.yml` runs the tests, checks the versions, builds the package, checks its contents and runs it once installed, publishes it to PyPI with trusted publishing, then publishes `server.json` to the official MCP Registry. [Verify a release](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/RELEASE-VERIFICATION.md) explains how to check the result.
 3. Update the Claude directory copy: run `python3 tools/build_claude_directory.py <empty folder>` and commit the result to the `claude-directory` branch, which the Claude directory follows. That copy leaves out tests, fixtures, build files and videos, which the directory refuses.
 4. One-time setup:
    - **PyPI**: add a pending trusted publisher for project `model-finder-mcp` (owner `Abhiindigloo`, repository `EvalHarness`, workflow `release.yml`, environment `pypi`), ideally from the Indigloo PyPI organization, and create the `pypi` environment in the repository settings.
