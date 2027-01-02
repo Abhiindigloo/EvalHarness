@@ -539,7 +539,7 @@ class McpProtocolTest(unittest.TestCase):
                         {"hard_coded_only": "yes"}, {"pathh": "app"}, {"response_format": "xml"}):
                 res = c.call("modelfinder_audit_models", bad)
                 self.assertTrue(res["isError"], bad)
-                self.assertTrue(res["content"][0]["text"].startswith("Error: "), bad)
+                self.assertTrue(res["content"][0]["text"].startswith("Error [invalid_arguments]: "), bad)
             cost = c.call("modelfinder_estimate_cost", {"requests_per_month": 100000, "input_tokens": 60,
                                                         "output_tokens": 8, "input_price_per_million": 0.25,
                                                         "output_price_per_million": 1.5, "pass_rate": 0.8})

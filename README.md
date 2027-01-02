@@ -254,7 +254,11 @@ Thirteen read-only tools, so the same features work as tools in every supported 
 | `modelfinder_estimate_memory` | Local memory for weights and KV cache |
 | `modelfinder_scan_sensitive_data` | Personal-data and secrets scan (categories and counts only) |
 
-Every tool returns a readable markdown summary by default and the full result as structured JSON (`response_format: "json"` puts the JSON in the text too). Large results are paginated (`limit`, `offset`, `has_more`, `next_offset`), `modelfinder_audit_models` can filter by provider family or hard-coded IDs, and unknown arguments are rejected with the list of valid ones. The server never opens a network connection, never reads API keys and never writes files. Only `eval_models.py` and the generated `router.py` call model providers, with your keys, when you run them.
+Every tool returns a readable markdown summary by default and the full result as structured JSON (`response_format: "json"` puts the JSON in the text too). Large results are paginated (`limit`, `offset`, `has_more`, `next_offset`), `modelfinder_audit_models` can filter by provider family or hard-coded IDs, and unknown arguments are rejected with the list of valid ones. Errors start with a code, explained in [docs/ERRORS.md](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/ERRORS.md). The server never opens a network connection, never reads API keys and never writes files. Only `eval_models.py` and the generated `router.py` call model providers, with your keys, when you run them.
+
+**Load only the tools you use.** Each tool's description takes up context in every chat. Start the server with `--tools`, or set `MODEL_FINDER_TOOLS`, to load a few: `uvx model-finder-mcp==1.4.1 --tools audit_models,rank_eval_results,compare_runs` takes about 1,300 tokens instead of 6,300.
+
+**See what was called.** `MODEL_FINDER_LOG=1` writes one line per tool call to stderr with the time, tool, result and duration, never the arguments.
 
 ## Quick start
 
