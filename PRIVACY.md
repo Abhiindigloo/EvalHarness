@@ -1,11 +1,12 @@
 # Privacy Policy
 
 **Model Finder** — published by Indigloo Softwares Private Limited ("Indigloo", "we"), a company incorporated in India.
-Effective date: 17 October 2026. Applies to version 1.3.5 and later.
+Effective date: 24 December 2026. Applies to version 1.4.1 and later.
 
 ## Summary
 
-- Model Finder runs entirely on your own computer. **Indigloo does not receive, store or see any data you use with it.**
+- The plugin, its skills and the local MCP server run entirely on your own computer. **Indigloo does not receive, store or see any data you use with them.**
+- A separate hosted demo runs on Hugging Face, for public or synthetic data only. Installing the plugin never connects you to it. It has its own [privacy policy](https://huggingface.co/spaces/AGIbuild/model-finder-mcp/blob/main/PRIVACY.md).
 - It has no accounts, no sign-in, no telemetry, no analytics, no cookies and no advertising.
 - The local MCP server makes **no network connections**, reads no API keys, writes no files and never logs what you send it.
 - Data reaches a model provider only when **you** run the eval script or the router it generates, using **your** API keys, and only for providers **you** configure.
@@ -14,7 +15,7 @@ Effective date: 17 October 2026. Applies to version 1.3.5 and later.
 
 This policy covers the Model Finder software in this repository wherever it is installed: the five Agent Skills (`find-model`, `eval-models`, `route-models`, `size-local-model`, `migrate-model`), the local MCP server (`mcp/server.py`, also distributed on PyPI as `model-finder-mcp`), and the command-line scripts. It also covers how Indigloo handles what you send us through the project's GitHub repository.
 
-It does not cover the AI assistant or IDE you use Model Finder in (for example Claude, ChatGPT, Codex, Cursor, Gemini CLI, GitHub Copilot or VS Code), the model providers you choose to call, or the marketplaces and package registries you install it from. Each of those has its own privacy terms.
+It does not cover the hosted demo on Hugging Face, which Indigloo operates under its own [privacy policy](https://huggingface.co/spaces/AGIbuild/model-finder-mcp/blob/main/PRIVACY.md). It also does not cover the AI assistant or IDE you use Model Finder in (for example Claude, ChatGPT, Codex, Cursor, Gemini CLI, GitHub Copilot or VS Code), the model providers you choose to call, or the marketplaces and package registries you install it from. Each of those has its own privacy terms.
 
 ## 2. What the software processes, and where it goes
 
@@ -52,7 +53,9 @@ Only when you run a command that writes output: the eval script writes `results.
 
 ## 6. What Indigloo collects
 
-**Through the software: nothing.** Indigloo does not run a server, API or hosted service for Model Finder.
+**Through the installed software: nothing.** It never contacts a server run by Indigloo.
+
+**Through the hosted demo:** Indigloo operates one public demo on Hugging Face, which can be used from ChatGPT and other MCP clients. If you choose to connect to it, Hugging Face processes your requests and may log them under its own policies. Indigloo does not intentionally keep what you send or the results. See the [hosted privacy policy](https://huggingface.co/spaces/AGIbuild/model-finder-mcp/blob/main/PRIVACY.md). Never send it personal data, secrets or private code.
 
 **Through GitHub:** if you open an issue, discussion or pull request, or report a vulnerability privately, Indigloo receives what you choose to post, together with your GitHub username. We use it only to answer you and improve the software. Public posts are visible to everyone and are handled by GitHub under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). Please do not post personal data, API keys or confidential code.
 
@@ -82,7 +85,7 @@ Because Indigloo holds no personal data from your use of the software, there is 
 
 ## 12. Changes
 
-We will update this policy when the software's data handling changes, and record each change in this file's history on GitHub and in [CHANGELOG.md](CHANGELOG.md). The effective date at the top shows the current version.
+We will update this policy when the software's data handling changes, and record each change in this file's history on GitHub and in [CHANGELOG.md](https://github.com/Abhiindigloo/EvalHarness/blob/main/CHANGELOG.md). The effective date at the top shows the current version.
 
 ## 13. Contact
 

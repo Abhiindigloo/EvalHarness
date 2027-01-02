@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.3.x (latest) | Yes |
-| Earlier than 1.3 | No. Please upgrade |
+| 1.4.x (latest) | Yes |
+| Earlier than 1.4 | No. Please upgrade |
 
 Fixes are released as a new patch version. Plugin hosts update installed copies when the version changes.
 
@@ -24,7 +24,7 @@ What to expect (best effort; Model Finder is maintained without a paid support p
 - A fix or mitigation released as soon as practical, with credit to the reporter in the changelog unless you prefer otherwise.
 - Please allow us to release a fix before you disclose details publicly. We aim to coordinate disclosure within 90 days.
 
-**Safe harbour.** We will not pursue action against good-faith research that stays within these rules: test only on your own installations, do not access other people's data, do not degrade services, and report promptly.
+**Safe harbour.** We will not pursue action against good-faith research that stays within these rules: test only on your own installations or, with synthetic data, on the hosted demo and website, do not access other people's data, do not degrade services, and report promptly.
 
 ## In scope
 
@@ -32,8 +32,9 @@ What to expect (best effort; Model Finder is maintained without a paid support p
 - The scripts in `skills/*/scripts/` and the generated `router.py`
 - The skills' instructions (for example instructions that could make an assistant leak data or ignore the user)
 - Plugin and extension manifests, and the release workflow
+- The hosted demo at `agibuild-model-finder-mcp.hf.space` and the website `model-finder.indigloo.co`. Use synthetic data only, and do not run load or denial-of-service tests
 
-Out of scope: vulnerabilities in the AI assistants, IDEs, model providers, marketplaces or registries themselves. Report those to their owners.
+Out of scope: vulnerabilities in Hugging Face, the AI assistants, IDEs, model providers, marketplaces or registries themselves. Report those to their owners.
 
 ## Security design
 
