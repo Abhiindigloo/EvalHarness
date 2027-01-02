@@ -6,8 +6,16 @@
 - **Claude directory**: `tools/build_claude_directory.py` builds a clean copy of the plugin with only the files users need, and checks it against the directory's published rules. The icon is now `.claude-plugin/icon.png`.
 - **Privacy, terms and data protection**: they now cover the hosted demo on Hugging Face. They said Indigloo ran no hosted service.
 - **SECURITY.md**: 1.4.x is the supported version, and the hosted demo and website are in scope.
-- **README**: lists the hosted demo. Both logos are now under 256 KiB.
-- **Release checks**: `tests/check_package.py` checks both built packages against an approved file list and runs the server from the installed wheel. It runs on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
+- **README**: local stdio comes first and the hosted demo is marked optional. Lists the demo and ChatGPT. Every link is absolute, so they also work on PyPI. Both logos are now under 256 KiB.
+- **MCP robustness**: a deeply nested message, or a number with thousands of digits, ended the server; both are now a parse error and the session continues. NaN and Infinity are a tool error instead of a reply that is not JSON. A batch is always answered with an array. The server exits quietly when the client goes away or on Ctrl-C, and works when the host passes no home folder (Windows).
+- **Repository scans**: a named pipe no longer blocks a scan, and one unreadable JSON file no longer fails it.
+- **Prompt injection**: file names, draft text and reference outputs are shown so that they cannot add lines, headings or links to a report. Control characters and text-direction overrides in file names are escaped.
+- **Keys**: a provider reply that repeats the API key has it redacted before results are saved, and a `base_url` error no longer repeats the address.
+- **Retirement evidence**: `lifecycle.source` must be a web address, and a page `checked` in the future is `unknown`. **Check your configs**: a source such as "OpenAI docs" was accepted before. A check older than 90 days is pointed out without changing the verdict.
+- **Explicit routing chains**: the notes name every listed model that is ineligible or unknown, with the reason. A repeated id is refused.
+- **Packaging**: only approved files that git tracks can be packaged. Links at any level, and files containing a key, are refused. `tests/check_package.py` checks both built packages against the source and runs all 11 tools from the installed wheel, on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
+- **Tests**: 215, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
+- **Listings**: `docs/LISTINGS.md` says what to enter in a marketplace form, with the current website and policy addresses.
 - **Release verification**: `docs/RELEASE-VERIFICATION.md` explains how to check a release with PyPI provenance, checksums, the source commit or a rebuild.
 
 ## 1.4.0 (2026-12-16)

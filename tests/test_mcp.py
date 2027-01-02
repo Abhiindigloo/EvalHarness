@@ -898,6 +898,21 @@ class McpPackagingTest(unittest.TestCase):
             self.assertTrue(link.startswith(repo), link)
             self.assertTrue((ROOT / link[len(repo):]).is_file(), f"{link} points to a missing file")
 
+    def test_readme_links_work_on_pypi(self):
+        """PyPI shows README.md as the project page, where a relative link leads nowhere. Every link into this
+        repository must be absolute and point at a file that exists."""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        targets = re.findall(r'(?:src|href)="([^"]+)"', readme) + re.findall(r"\]\(([^)\s]+)\)", readme)
+        self.assertEqual([t for t in targets if not t.startswith(("https://", "#"))], [])
+        for target in targets:
+            match = re.match(r"https://(?:github\.com/Abhiindigloo/EvalHarness/(?:blob|tree)|raw\.githubusercontent\.com/"
+                             r"Abhiindigloo/EvalHarness)/main/([^#?]+)", target)
+            if match:
+                self.assertTrue((ROOT / match.group(1)).exists(), target)
+        headings = {re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.+)$", readme, re.M)}
+        for anchor in (t[1:] for t in targets if t.startswith("#")):
+            self.assertIn(anchor, headings)
+
     def test_registry_and_pypi_metadata(self):
         """server.json (MCP Registry), pyproject.toml (PyPI) and the README ownership marker agree."""
         reg = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))

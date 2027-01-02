@@ -10,13 +10,14 @@
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-1c1b19?labelColor=f3f0e8">
   <img alt="dependencies: none" src="https://img.shields.io/badge/dependencies-none-1c1b19?labelColor=f3f0e8">
   <img alt="MCP: local stdio" src="https://img.shields.io/badge/MCP-local%20stdio-cd462a?labelColor=f3f0e8">
-  <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-1c1b19?labelColor=f3f0e8"></a>
+  <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://socket.dev/pypi/package/model-finder-mcp"><img alt="Socket" src="https://badge.socket.dev/pypi/package/model-finder-mcp/1.4.1?artifact_id=tar-gz"></a>
   <a href="https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness"><img alt="Glama" src="https://img.shields.io/badge/Glama-tool%20quality%20A-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://mcprush.com/to/model-finder-mcp?ref=badge"><img alt="Model Finder MCP on mcprush" src="https://mcprush.com/badge/model-finder-mcp/score.svg" height="20"></a>
   <a href="https://mcpnav.net/server/model-finder/"><img alt="Listed on MCPNav" src="https://mcpnav.net/badge/model-finder.svg" height="20"></a>
   <a href="https://www.producthunt.com/products/model-finder-mcp"><img alt="Product Hunt" src="https://img.shields.io/badge/Product%20Hunt-launched-1c1b19?labelColor=f3f0e8"></a>
   <a href="https://huggingface.co/spaces/AGIbuild/model-finder-mcp"><img alt="Open in Hugging Face Spaces" src="https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-sm.svg" height="20"></a>
+  <a href="https://chatgpt.com/plugins/plugin_asdk_app_6b28ec14f200819199bdb6d9a8e13fea"><img alt="Listed in ChatGPT" src="https://img.shields.io/badge/ChatGPT-listed-1c1b19?labelColor=f3f0e8"></a>
 </p>
 
 <p align="center">
@@ -25,16 +26,16 @@
 </p>
 
 <p align="center">
-  <a href="docs/GETTING-STARTED.md">New here? Start here</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/GETTING-STARTED.md">New here? Start here</a> &nbsp;·&nbsp;
   <a href="#demo">Demo</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#see-it">See it</a> &nbsp;·&nbsp;
-  <a href="#whats-new-in-140">What's new</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-141">What's new</a> &nbsp;·&nbsp;
   <a href="#mcp-tools">MCP tools</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
-  <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
-  <a href="SECURITY.md">Security</a>
+  <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/SECURITY.md">Security</a>
 </p>
 
 <!-- mcp-name: co.indigloo/model-finder -->
@@ -45,10 +46,10 @@
 ## Demo
 
 <p align="center">
-  <a href="assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence, generating a cheapest-first route and choosing a successor for a retiring model" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
+  <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/assets/demo/model-finder-demo.mp4"><img alt="Demo: auditing a sample repo, drafting tests with personal data dropped, setting a 90% quality bar, running the eval, ranking by cost per passing answer, checking the evidence, generating a cheapest-first route and choosing a successor for a retiring model" src="https://raw.githubusercontent.com/Abhiindigloo/EvalHarness/main/assets/demo/model-finder-demo.gif" width="100%"></a>
 </p>
 
-<sub>One real session: audit → draft tests → set the bar → evaluate → rank → evidence → route, then a retiring model and its replacements. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="docs/WALKTHROUGH.md">walkthrough</a>.</sub>
+<sub>One real session: audit → draft tests → set the bar → evaluate → rank → evidence → route, then a retiring model and its replacements. Recorded with Model Finder 1.4.0 on the sample repo in <code>evaluations/fixture-repo</code>, against local mock models with synthetic prices, so it is not a provider benchmark. <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/assets/demo/model-finder-demo.mp4">MP4</a> · step-by-step with full output: <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/WALKTHROUGH.md">walkthrough</a>.</sub>
 
 <details>
 <summary><b>Detailed example: what the demo does, step by step</b></summary>
@@ -57,7 +58,7 @@ The sample repo's ticket triage service: which model should sort support tickets
 
 1. **Audit.** *"Which AI models does this repo use?"* `modelfinder_audit_models` finds 10 model IDs with file:line locations. These include `claude-sonnet-4-5` in `services/triage/classify.py`, and old IDs such as `claude-2.1` in `legacy/old_bot.py`.
 2. **Draft tests.** *"Draft eval examples from our test files."* Six tickets from `evals/tickets.jsonl` become examples. Five drafts are dropped before you see them, because they held an email address, a phone number, a PAN or an access key.
-3. **Set the bar.** Each reply must be JSON with the right `category`, and the rule is `{"min_pass_rate": 0.9, "max_p95_ms": 1000}`. `modelfinder_create_eval_config` checks the config before any paid call: 36 calls (3 models × 6 tickets × 2 repeats), one API key to set, every price verified, no personal data. ([config](docs/examples/ticket-triage/triage-eval.json))
+3. **Set the bar.** Each reply must be JSON with the right `category`, and the rule is `{"min_pass_rate": 0.9, "max_p95_ms": 1000}`. `modelfinder_create_eval_config` checks the config before any paid call: 36 calls (3 models × 6 tickets × 2 repeats), one API key to set, every price verified, no personal data. ([config](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/examples/ticket-triage/triage-eval.json))
 4. **Evaluate.** `eval_models.py` runs the 36 calls with your key:
 
 | Candidate | Model | Pass rate (attempts) | Example pass rate | Errors | Rate-limited | Median latency | p95 latency | Total cost | Cost / passing attempt |
@@ -70,7 +71,7 @@ The sample repo's ticket triage service: which model should sort support tickets
 6. **Evidence.** 6 unique examples × 2 repeats, 12 completed attempts per model, and per-tag results (`mini`: `bug` 2/3). That's enough for a smoke test, not for production; add more real tickets first.
 7. **Route.** `standard` first and `premium` as the fallback, with guards that every reply is JSON with a known category. For *"My card was charged twice this month."* the router returns `{"category": "billing"}` from `standard`, with no escalation.
 
-**Example 2: the model in use is retiring.** The same tickets are run with a 90-day retirement window. Each candidate's `lifecycle` comes from the provider's deprecations page. ([config](docs/examples/ticket-triage/migrate-eval.json))
+**Example 2: the model in use is retiring.** The same tickets are run with a 90-day retirement window. Each candidate's `lifecycle` comes from the provider's deprecations page. ([config](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/examples/ticket-triage/migrate-eval.json))
 
 | Model | Pass rate | Eligible | Cost per pass | Open rules |
 |---|---|---|---|---|
@@ -81,11 +82,11 @@ The sample repo's ticket triage service: which model should sort support tickets
 
 All four classified every ticket correctly; the retirement rule decides. `successor-c` is cheapest but unverified, so it is `unknown`, never a silent pass.
 
-Full output of every step: [walkthrough](docs/WALKTHROUGH.md) · configs and results: [docs/examples/ticket-triage](docs/examples/ticket-triage/) · re-run all of it offline: `python3 docs/scripts/record_walkthrough.py . /tmp/mf-demo`
+Full output of every step: [walkthrough](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/WALKTHROUGH.md) · configs and results: [docs/examples/ticket-triage](https://github.com/Abhiindigloo/EvalHarness/tree/main/docs/examples/ticket-triage/) · re-run all of it offline: `python3 docs/scripts/record_walkthrough.py . /tmp/mf-demo`
 
 </details>
 
-**New to this?** [Getting started](docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](docs/WALKTHROUGH.md) follows two full examples with the real output of every step.
+**New to this?** [Getting started](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/GETTING-STARTED.md) explains what Model Finder does, installs it in a few minutes, lists first questions to ask, and explains the terms used in the results. The [walkthrough](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/WALKTHROUGH.md) follows two full examples with the real output of every step.
 
 ## How it works
 
@@ -111,7 +112,7 @@ flowchart LR
 | `size-local-model` | Estimates memory for weights and KV cache and compares it with your hardware. |
 | `migrate-model` | Plans a move off a retiring model: finds where it's used, tests replacements on your examples with a retirement-window rule, and plans the switch. |
 
-Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](DATA-PROTECTION.md) for how this maps to India's DPDP Act.
+Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](https://github.com/Abhiindigloo/EvalHarness/blob/main/DATA-PROTECTION.md) for how this maps to India's DPDP Act.
 
 ## See it
 
@@ -128,7 +129,15 @@ Advisory only: nothing is deployed, your active model is never changed, and data
 
 <sub>Illustrative: synthetic candidates and costs, run through Model Finder 1.4.0's own tools; the audit scans the sample repository in <code>evaluations/fixture-repo</code>. Not a provider benchmark.</sub>
 
-## What's new in 1.4.0
+## What's new in 1.4.1
+
+- **Harder to break**: a malformed, deeply nested or oversized message can no longer end the server, and neither a named pipe nor an unreadable file in a repository can stop a scan.
+- **Safer with unknown repositories**: file names and draft text cannot pose as headings or instructions in a report.
+- **Clearer routing**: an explicit chain tells you which of its models are ineligible or retired, and why.
+- **Tested more widely**: Linux, Windows and macOS, Python 3.9 to 3.14, and the built package itself before every release.
+
+<details>
+<summary><b>What's new in 1.4.0</b></summary>
 
 - **Your quality bar, explicitly**: `eligibility` rules in the eval config: attempt, example and per-tag pass rates, p50/p95 latency limits, required cost/usage/latency evidence, and a minimum number of days before a model retires. Each model comes out `eligible`, `ineligible` or `unknown`, with every reason listed. Missing evidence is never a pass.
 - **How much evidence backs a pick**: results record example tags and fingerprints; the new `modelfinder_evidence_report` tool shows unique examples vs repeats vs completed attempts, gaps and per-tag figures.
@@ -136,9 +145,13 @@ Advisory only: nothing is deployed, your active model is never changed, and data
 - **Retiring models**: the new `migrate-model` skill finds where a retiring model is used, tests replacements on your examples with a retirement-window rule, and plans the switch without making it.
 - **Stricter MCP inputs**: every tool call is checked against its declared input schema before any tool code runs.
 
-Full list in the [CHANGELOG](CHANGELOG.md).
+</details>
+
+Full list in the [CHANGELOG](https://github.com/Abhiindigloo/EvalHarness/blob/main/CHANGELOG.md).
 
 ## Install
+
+**Model Finder runs on your own computer.** Your MCP client starts it as a local process over stdio: no account, no key and no network connection. Every row below installs it that way.
 
 Requires Python 3.9+ on your PATH as `python3` (see [Windows](#windows)). Nothing to `pip install`.
 
@@ -150,12 +163,13 @@ Requires Python 3.9+ on your PATH as `python3` (see [Windows](#windows)). Nothin
 | **Gemini CLI** | `gemini extensions install https://github.com/Abhiindigloo/EvalHarness` | ✅ | ✅ via `gemini-extension.json` |
 | **Cursor** | Plugin with skills: [cursor.directory/plugins/model-finder](https://cursor.directory/plugins/model-finder), or clone into `~/.cursor/plugins/local/model-finder` and reload the window | ✅ | ✅ via `mcp.json` or `.cursor-plugin/plugin.json` → `.mcp.json` |
 | **Cursor, MCP only** | [<img alt="Add to Cursor" src="https://img.shields.io/badge/Add%20to-Cursor-1c1b19?labelColor=f3f0e8">](https://cursor.com/en/install-mcp?name=model-finder&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtb2RlbC1maW5kZXItbWNwPT0xLjQuMSJdLCJlbnYiOnsiTU9ERUxfRklOREVSX1JPT1QiOiIke3dvcmtzcGFjZUZvbGRlcn0ifX0%3D) (one click; runs `uvx model-finder-mcp==1.4.1`, needs [uv](https://docs.astral.sh/uv/)) | — | ✅ |
-| **Any MCP client, hosted** | Streamable HTTP: `https://agibuild-model-finder-mcp.hf.space/gradio_api/mcp/` ([Space](https://huggingface.co/spaces/AGIbuild/model-finder-mcp)). No install and no provider key. Public or synthetic data only: Hugging Face processes the requests, and the two repository tools read the Space's own sample project, not yours | — | ✅ |
 | **Any MCP client, from PyPI** | `uvx model-finder-mcp==1.4.1` ([PyPI](https://pypi.org/project/model-finder-mcp/), [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo): `co.indigloo/model-finder`) | — | ✅ |
 | **VS Code, JetBrains, Windsurf, others** | Add the server to the client's MCP settings ([manual setup](#manual-mcp-setup)) | — | ✅ |
 | **Other Agent Skills clients** | Copy `skills/<name>/` into the client's skills directory | ✅ | — |
 
 Gemini CLI only starts extension MCP servers in folders you have trusted; it asks the first time you open a project.
+
+**Just want to try it?** An optional hosted demo runs on [Hugging Face](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (Streamable HTTP: `https://agibuild-model-finder-mcp.hf.space/gradio_api/mcp/`). Nothing above depends on it. Use public or synthetic data only: Hugging Face processes the requests, and the two repository tools read the demo's own sample project, not yours.
 
 ### Manual MCP setup
 
@@ -237,7 +251,7 @@ Every tool returns a readable markdown summary by default and the full result as
 
 ## Quick start
 
-First time? Follow [Getting started](docs/GETTING-STARTED.md), then see a full session in the [walkthrough](docs/WALKTHROUGH.md).
+First time? Follow [Getting started](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/GETTING-STARTED.md), then see a full session in the [walkthrough](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/WALKTHROUGH.md).
 
 In your IDE, ask: *"Audit which AI models this repo uses, then draft evals from our prompts and test whether a cheaper model passes."* The assistant uses the MCP tools to audit and draft, agrees checks with you, and asks before the paid run.
 
@@ -275,13 +289,13 @@ python3 skills/size-local-model/scripts/estimate_memory.py --params-b 8.03 --bit
 python3 -m unittest discover -s tests -v
 ```
 
-End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, and Gemini APIs, and drive the MCP server over stdio; no key or network access is needed. [`evaluations/`](evaluations/) holds a 10-question agent evaluation of the MCP tools.
+End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, and Gemini APIs, and drive the MCP server over stdio; no key or network access is needed. CI runs them on Linux (Python 3.9 to 3.14), Windows and macOS, measures coverage, and installs the built package to run all eleven tools from it. [`evaluations/`](https://github.com/Abhiindigloo/EvalHarness/tree/main/evaluations/) holds a 10-question agent evaluation of the MCP tools.
 
 ## Listed on
 
 [![Model Finder MCP server](https://mcprush.com/badge/model-finder-mcp/card.svg)](https://mcprush.com/to/model-finder-mcp?ref=badge)
 
-Also on [Hugging Face Spaces](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (a hosted demo of all eleven tools), [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
+Also on [Hugging Face Spaces](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (a hosted demo of all eleven tools), in [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b28ec14f200819199bdb6d9a8e13fea) (uses that demo, so it works on sample data, not your repository), [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
 
 ## Sponsor
 
@@ -313,6 +327,7 @@ mcp/server.py                local MCP server (stdio, standard library only)
 mcp.json                     Agent Plugins MCP launch config (Codex, Copilot CLI, Cursor): runs ./mcp/server.py
 server.json, pyproject.toml  MCP Registry entry and PyPI package (model-finder-mcp); pypi/ holds the package marker
 glama.json                   Glama directory ownership
+tests/, tools/               test suite and package checks; tools/package_files.py lists every file that ships
 .github/workflows/           tests on every push; release.yml publishes tags to PyPI and the MCP Registry
 .claude-plugin/              Claude Code (and Copilot CLI) plugin + marketplace manifests
 .codex-plugin/               Codex plugin manifest
@@ -332,7 +347,7 @@ assets/                      logo, README plates, and DESIGN.md (the visual lang
 
 <p align="center">
   <sub>
-    <a href="SUPPORT.md">Support</a> · <a href="PRIVACY.md">Privacy</a> · <a href="TERMS.md">Terms</a> · <a href="SECURITY.md">Security</a> · <a href="DATA-PROTECTION.md">Data protection</a><br>
+    <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/SUPPORT.md">Support</a> · <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/TERMS.md">Terms</a> · <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/Abhiindigloo/EvalHarness/blob/main/DATA-PROTECTION.md">Data protection</a><br>
     MIT License · © 2026 Indigloo Softwares Private Limited
   </sub>
 </p>
