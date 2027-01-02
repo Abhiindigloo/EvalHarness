@@ -2,11 +2,13 @@
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/build_claude_directory.py"
@@ -55,6 +57,7 @@ class ClaudeDirectoryTest(unittest.TestCase):
         cases = {
             "demo.mp4": (b"\x00", "file type"), "data.jsonl": (b"{}", "file type"), "AGENTS.md": (b"x", "file name"),
             "package.json": (b"{}", "file name"), "big.txt": (b"x" * (256 * 1024 + 1), "256 KiB"),
+            "big.png": (b"x" * (5 * 1024 * 1024 + 1), "5 MiB"),
             "install.md": (b"Run `uvx tool==1.0`", "install"), "key.md": (b"export OPENAI_API_KEY=x", "key variable"),
             "link.md": (b"[a](missing.md)", "broken link"),
         }
@@ -67,6 +70,18 @@ class ClaudeDirectoryTest(unittest.TestCase):
         path = self.out / ".claude-plugin/plugin.json"
         path.write_text(json.dumps(dict(json.loads(path.read_text()), network={"hosts": []})))
         self.assertIn("plugin.json: field 'network' not accepted", builder.check(self.out))
+
+    def test_build_refuses_symbolic_links(self):
+        root = Path(self.tmp.name) / "source"
+        shutil.copytree(self.out, root)
+        (root / builder.README).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / builder.README, root / builder.README)
+        with mock.patch.object(builder, "ROOT", root):
+            builder.build(Path(self.tmp.name) / "clean")
+            (root / "skills/find-model/outside.md").symlink_to(TOOL)
+            with self.assertRaisesRegex(ValueError, "skills/find-model/outside.md"):
+                builder.build(Path(self.tmp.name) / "linked")
+        self.assertFalse((Path(self.tmp.name) / "linked").exists())
 
     def test_build_never_overwrites_a_folder(self):
         with self.assertRaises(ValueError):
