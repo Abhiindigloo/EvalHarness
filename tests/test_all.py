@@ -1103,6 +1103,47 @@ class SensitiveDataTest(unittest.TestCase):
                      "order 1234567890", "+91 12345 67890"):
             self.assertEqual(core.detect_sensitive(text), {}, text)
 
+    def test_card_next_to_other_numbers(self):
+        card, aadhaar = "4111 1111 1111 1111", "2341 2341 2346"
+        self.assertTrue(core.verhoeff_valid(aadhaar.replace(" ", "")))
+        for number in (card, card.replace(" ", "-"), card.replace(" ", ""), "3782 822463 10005", "378282246310005"):
+            for text in (f"{number} 08/29", f"{number} 08 29 123", f"{number} 123", f"1 {number}", f"2 {number} 08/29 123"):
+                self.assertEqual(core.detect_sensitive(text), {"payment_card": 1}, text)
+        for text in (f"{aadhaar} {card}", f"{card} {aadhaar}", f"{aadhaar} {card} 08/29"):
+            self.assertEqual(core.detect_sensitive(text), {"payment_card": 1, "aadhaar": 1}, text)
+        self.assertEqual(core.detect_sensitive(f"{card} 5555 5555 5555 4444 08/29"), {"payment_card": 2})
+        for text in ("4111 1111 1111 1112 08/29", "2019 2020 2021 2022 2023 2024 2025"):
+            self.assertEqual(core.detect_sensitive(text), {}, text)
+
+    def test_numbers_known_by_their_label(self):
+        cases = {"passport": ("Passport number A1234567", "passport no. A1234567.", "passport: a1234567",
+                              '{"passport_no": "A1234567"}', "passportNumber=A1234567", "Passport No is A1234567"),
+                 "bank_account": ("a/c 50100234567890", "A/c no. 50100234567890.", "Account number: 5010 0234 567890",
+                                  "acct 501002345", '{"account_number": "50100234567890"}', "bank account 50100234567890"),
+                 "medical_record_id": ("MRN: orth-112233", "UHID=MH-2024-88901", "patient id 00451234", '{"patient_id": "P-88412"}')}
+        for category, texts in cases.items():
+            for text in texts:
+                self.assertEqual(core.detect_sensitive(text), {category: 1}, text)
+            self.assertEqual(core.split_findings({category: 1}), ({category: 1}, 0), "counts as personal data")
+        for text in ("A1234567", "50100234567890", "passport renewal takes 21 days", "passport photo A4", "account since 2024-01-15",
+                     "account 12345", "3 accounts, 120000 users", "patient id column", "MRN: pending", "patient identity 20245",
+                     "accountant 50100234567890"):
+            self.assertEqual(core.detect_sensitive(text), {}, text)
+
+    def test_stripe_and_gitlab_keys(self):
+        tail = "51FakeTestKeyDoNotUse999"  # the prefixes are joined here so that no scanner takes this file for a leak
+        for key in ("sk_" + "live_" + tail, "sk_" + "test_" + tail, "rk_" + "live_" + tail, "gl" + "pat-" + "x" * 20):
+            self.assertEqual(core.detect_sensitive(f"API key {key}."), {"secret": 1}, key[:8])
+        for text in ("task_live_" + tail, "sk_live_", "glpat-short"):
+            self.assertEqual(core.detect_sensitive(text), {}, text)
+
+    def test_long_odd_text_is_scanned_quickly(self):
+        started = time.perf_counter()
+        for text in ("passport", "account number", "patient id", "MRN", "4111 ", "a%", "a.", "1-", "' \" "):
+            core.detect_sensitive(text + " " * 100_000)
+            core.detect_sensitive(text * 20_000)
+        self.assertLess(time.perf_counter() - started, 20)
+
     def test_decimal_numbers_are_not_identifiers(self):
         compact_card = "4111111111111111"
         for digits in (compact_card, AADHAAR):
