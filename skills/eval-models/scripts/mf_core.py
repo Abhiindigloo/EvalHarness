@@ -49,6 +49,7 @@ MAX_PATTERN_CHARS = 500
 MAX_REGEX_SUBJECT_CHARS = 100_000
 MAX_OUTPUT_TOKENS = 64_000
 MAX_RETRIES = 2
+MIN_REDACTED_KEY_CHARS = 16  # shorter ones are dummies for local servers ("ollama", "x"), and may be words in an answer
 MAX_RETRY_WAIT_S = 30.0
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1527,7 +1528,7 @@ def _call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRe
         finish = first.get("finish_reason")
     latency = took * 1000
     text = text if isinstance(text, str) else ""
-    if key:  # a gateway that echoes the request back must not get the key saved in results.json
+    if key and len(key) >= MIN_REDACTED_KEY_CHARS:  # a gateway that echoes the request must not get the key saved
         text = text.replace(key, "[redacted]")
     result = CallResult(text=text, usage=usage, latency_ms=latency,
                         retries=retries, raw_finish=finish if isinstance(finish, str) else None)

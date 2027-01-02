@@ -14,7 +14,7 @@
 - **Retirement evidence**: `lifecycle.source` must be a web address, and a page `checked` in the future is `unknown`. **Check your configs**: a source such as "OpenAI docs" was accepted before. A check older than 90 days is pointed out without changing the verdict.
 - **Explicit routing chains**: the notes name every listed model that is ineligible or unknown, with the reason. A repeated id is refused.
 - **Packaging**: only approved files that git tracks can be packaged. Links at any level, and files containing a key, are refused. `tests/check_package.py` checks both built packages against the source and runs all 11 tools from the installed wheel, on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
-- **Tests**: 215, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
+- **Tests**: 217, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
 - **Listings**: `docs/LISTINGS.md` says what to enter in a marketplace form, with the current website and policy addresses.
 - **Release verification**: `docs/RELEASE-VERIFICATION.md` explains how to check a release with PyPI provenance, checksums, the source commit or a rebuild.
 

@@ -108,12 +108,13 @@ def walk(root: Path, stats: Dict[str, int],
             yield full, rel
 
 
-_UNPRINTABLE_RE = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
+_UNPRINTABLE_RE = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 
 
 def printable(text: str) -> str:
     """`text` with line breaks, control characters and text-direction overrides written as escapes (\\n, \\u202e).
-    A file can be given any name, so a name must not be able to start a new line in a report."""
+    A file can be given any name, so a name must not be able to start a new line in a report. The joiners
+    U+200C and U+200D stay: Hindi, Persian and other scripts need them."""
     return _UNPRINTABLE_RE.sub(lambda m: m.group(0).encode("unicode_escape").decode("ascii"), text)
 
 
