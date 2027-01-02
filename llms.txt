@@ -1,0 +1,39 @@
+# Model Finder
+
+> Finds the cheapest AI model that passes your own tests. Open source (MIT), from Indigloo Softwares Private Limited: eight agent skills and a local MCP server with thirteen read-only tools, in Python with no dependencies.
+
+The MCP server runs on the user's computer over stdio. It opens no network connection, reads no API keys and writes no files. Real evaluations are a separate Python script, `eval_models.py`, that the user runs with their own provider keys and pays for. Check model IDs and prices on the provider's official pages.
+
+Start the server with `uvx model-finder-mcp`. To load only some tools, add for example `--tools audit_models,estimate_cost`.
+
+## Docs
+
+- [README](https://github.com/Abhiindigloo/EvalHarness/blob/main/README.md): what it does, and how to install it in each app
+- [Getting started](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/GETTING-STARTED.md): first install, first questions and the paid step
+- [Walkthrough](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/WALKTHROUGH.md): two worked examples with the output of every step
+- [Errors](https://github.com/Abhiindigloo/EvalHarness/blob/main/docs/ERRORS.md): every error code and what to do next
+- [Eval config](https://github.com/Abhiindigloo/EvalHarness/blob/main/skills/eval-models/references/config-schema.md): the fields of a config, its checks and eligibility rules
+- [Changelog](https://github.com/Abhiindigloo/EvalHarness/blob/main/CHANGELOG.md): dated releases
+- [Support](https://github.com/Abhiindigloo/EvalHarness/blob/main/SUPPORT.md): getting help, and how changes that could break something are announced
+
+## Tools
+
+- `modelfinder_audit_models`: which AI models a repository uses, and where
+- `modelfinder_draft_eval_examples`: test examples drafted from a repository's prompts and fixtures
+- `modelfinder_create_eval_config`: an eval config from candidates, examples and checks
+- `modelfinder_validate_eval_config`: checks an existing config before a paid run
+- `modelfinder_check_output`: runs checks on one reply
+- `modelfinder_rank_eval_results`: the cheapest eligible model in a finished run
+- `modelfinder_evidence_report`: how much evidence backs each result
+- `modelfinder_compare_runs`: what got worse or better between two runs
+- `modelfinder_explain_failures`: why examples failed, and the next step
+- `modelfinder_generate_routing`: a cheapest-first routing config with fallbacks
+- `modelfinder_estimate_cost`: monthly token cost
+- `modelfinder_estimate_memory`: memory for a local model
+- `modelfinder_scan_sensitive_data`: personal data and secrets in a text, as counts only
+
+## Policies
+
+- [Security](https://github.com/Abhiindigloo/EvalHarness/blob/main/SECURITY.md): supported versions, reporting a vulnerability, security design
+- [Privacy](https://github.com/Abhiindigloo/EvalHarness/blob/main/PRIVACY.md): nothing is sent to Indigloo and there is no telemetry
+- [Terms](https://github.com/Abhiindigloo/EvalHarness/blob/main/TERMS.md)

@@ -36,7 +36,7 @@ The MCP server only reads what a tool needs to do its job:
 - `modelfinder_audit_models` returns model IDs, file names and line numbers, **never line content**.
 - `modelfinder_draft_eval_examples` drops any example in which personal data or secrets are detected, and reports only the category and count.
 - `modelfinder_scan_sensitive_data` reports categories and counts, **never the values it found**.
-- The server does not request, read or store your conversation, chat history, or your assistant's memory, and it does not log the tool arguments it receives (an unexpected internal error writes only the error type and code location to your host's local log).
+- The server does not request, read or store your conversation, chat history, or your assistant's memory, and it does not log the tool arguments it receives (if you turn on `MODEL_FINDER_LOG`, it writes the time, tool name, result code and duration of each call to its own error output on your computer; an unexpected internal error writes only the error type and code location to your host's local log).
 
 ## 4. Personal data and secrets safeguards
 
