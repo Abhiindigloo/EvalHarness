@@ -40,7 +40,7 @@ The MCP server only reads what a tool needs to do its job:
 
 ## 4. Personal data and secrets safeguards
 
-- Eval runs are **blocked** when examples contain detected personal data (Aadhaar, PAN, payment cards, email addresses, UPI IDs, Indian mobile numbers) unless you explicitly allow it with `--allow-personal-data`. When you allow it, model replies are not saved unless you also ask for them.
+- Eval runs are **blocked** when examples contain detected personal data (Aadhaar, PAN, GSTIN, payment cards, email addresses, UPI IDs, Indian mobile numbers) unless you explicitly allow it with `--allow-personal-data`. When you allow it, model replies are not saved unless you also ask for them.
 - API keys and private keys are **never sent** to providers, with no override.
 - API keys are read only from environment variables and are never printed, written to disk or included in error messages.
 - The router can block, warn about or ignore prompts containing personal data (`pii_policy`).

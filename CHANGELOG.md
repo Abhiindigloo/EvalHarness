@@ -3,6 +3,7 @@
 ## 1.4.1 (unreleased)
 
 - **Personal data scan**: a payment card, Aadhaar number or UPI ID followed by a full stop was missed, so "Card 4111 1111 1111 1111." came back clean. All are now found, also after an abbreviation such as "no.". The same check guards eval runs, example drafts and the router, so **re-scan text that 1.4.0 or earlier reported as clean**. Found by ANG skills.
+- **New in the scan**: GSTIN, checked by its last character, because it contains the holder's PAN and came back clean before. Indian mobile numbers are also found with other spacing, such as `+91 9876 543 210` and `9876-543-210`. **Eval runs now stop on a GSTIN** unless you pass `--allow-personal-data`, as they already do for a PAN.
 - **MCP**: a tool call whose `arguments` is `[]`, `""`, `0` or `false` is now refused. It was read as no arguments and could succeed.
 - **Claude directory**: `tools/build_claude_directory.py` builds a clean copy of the plugin with only the files users need, and checks it against the directory's published rules. The icon is now `.claude-plugin/icon.png`.
 - **Privacy, terms and data protection**: they now cover the hosted demo on Hugging Face. They said Indigloo ran no hosted service.
@@ -15,7 +16,7 @@
 - **Retirement evidence**: `lifecycle.source` must be a web address, and a page `checked` in the future is `unknown`. **Check your configs**: a source such as "OpenAI docs" was accepted before. A check older than 90 days is pointed out without changing the verdict.
 - **Explicit routing chains**: the notes name every listed model that is ineligible or unknown, with the reason. A repeated id is refused.
 - **Packaging**: only approved files that git tracks can be packaged. Links at any level, and files containing a key, are refused. `tests/check_package.py` checks both built packages against the source and runs all 11 tools from the installed wheel, on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
-- **Tests**: 219, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
+- **Tests**: 221, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
 - **Listings**: `docs/LISTINGS.md` says what to enter in a marketplace form, with the current website and policy addresses.
 - **Release verification**: `docs/RELEASE-VERIFICATION.md` explains how to check a release with PyPI provenance, checksums, the source commit or a rebuild.
 

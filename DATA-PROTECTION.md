@@ -44,7 +44,7 @@ How Model Finder handles personal data, mapped to India's Digital Personal Data 
   - `off`: no check (for apps that already hold consent and their own controls).
 
 ### What the detector covers
-Aadhaar (with Verhoeff checksum), PAN, payment cards (with Luhn check), email addresses, UPI IDs, Indian mobile numbers, and common secret formats (Anthropic, OpenAI, AWS, Google, GitHub, Slack keys, PEM private keys).
+Aadhaar (with Verhoeff checksum), PAN, GSTIN (with its check character), payment cards (with Luhn check), email addresses, UPI IDs, Indian mobile numbers, and common secret formats (Anthropic, OpenAI, AWS, Google, GitHub, Slack keys, PEM private keys).
 
 It reports **categories and counts only**; matched values never appear in console output, results, or summaries (verified by tests).
 
