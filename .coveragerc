@@ -1,0 +1,16 @@
+# Development only: CI installs coverage, and the package itself has no dependencies.
+[run]
+branch = True
+parallel = True
+patch = subprocess
+source =
+    mcp
+    skills
+    tools
+# A byte-identical copy of skills/eval-models/scripts/mf_core.py (a test checks that it is).
+omit = */route-models/scripts/mf_core.py
+
+[report]
+skip_empty = True
+omit = */route-models/scripts/mf_core.py
+fail_under = 85

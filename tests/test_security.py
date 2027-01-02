@@ -58,6 +58,11 @@ def run_server(command, cwd, tool_calls, env=None):
     return replies, run.stdout.decode(), run.stderr.decode()
 
 
+def without_coverage():
+    """The environment minus coverage.py's own settings: measuring the server would add file writes of its own."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE")}
+
+
 def snapshot(folder):
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.rglob("*") if p.is_file()}
 
@@ -65,7 +70,8 @@ def snapshot(folder):
 class LocalOnlyTest(ServerCase):
     def watched(self, tool_calls):
         log = self.tmp / "audit.log"
-        replies, _, stderr = run_server([sys.executable, "-I", "-c", WATCHED_SERVER, str(log), str(SERVER)], self.repo, tool_calls)
+        replies, _, stderr = run_server([sys.executable, "-I", "-c", WATCHED_SERVER, str(log), str(SERVER)], self.repo, tool_calls,
+                                        without_coverage())
         self.assertEqual(stderr, "")
         self.assertEqual(len(replies), len(tool_calls) + 1)
         for reply in list(replies.values())[1:]:
@@ -83,7 +89,8 @@ class LocalOnlyTest(ServerCase):
                           "s = socket.socket(); s.settimeout(1)\n"
                           "try: s.connect(('127.0.0.1', 9))\nexcept OSError: pass\n"
                           "subprocess.run([sys.executable, '-c', ''])\nopen('made.txt', 'w').close()\n")
-        subprocess.run([sys.executable, "-I", "-c", WATCHED_SERVER, str(log), str(script)], cwd=str(self.tmp), check=True, timeout=30)
+        subprocess.run([sys.executable, "-I", "-c", WATCHED_SERVER, str(log), str(script)], cwd=str(self.tmp), check=True,
+                       timeout=30, env=without_coverage())
         events = {json.loads(line)[0] for line in log.read_text().splitlines()}
         self.assertLessEqual({"socket.connect", "subprocess.Popen", "open"}, events)
 
