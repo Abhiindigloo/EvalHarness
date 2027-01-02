@@ -69,7 +69,7 @@ class ClaudeDirectoryTest(unittest.TestCase):
                 (self.out / name).unlink()
                 self.assertTrue(any(p.startswith(name) and expected in p for p in problems), problems)
         path = self.out / ".claude-plugin/plugin.json"
-        path.write_text(json.dumps(dict(json.loads(path.read_text()), network={"hosts": []})))
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), network={"hosts": []})))
         self.assertIn("plugin.json: field 'network' not accepted", builder.check(self.out))
 
     def test_build_never_overwrites_a_folder(self):

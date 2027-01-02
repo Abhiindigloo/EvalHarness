@@ -414,6 +414,15 @@ class WorkspaceTest(ServerCase):
             c.send({"jsonrpc": "2.0", "id": forged, "result": {"roots": [{"uri": self.tmp.as_uri()}]}})
         self.assertEqual(self.root_of(c), self.repo)
 
+    def test_a_host_that_passes_no_home_folder(self):
+        """Some hosts start servers with a minimal environment. Windows then has no home folder to look up."""
+        env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT")}
+        request = "".join(json.dumps(m) + "\n" for m in (
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "modelfinder_audit_models", "arguments": {}}},))
+        done = subprocess.run([sys.executable, "-I", str(SERVER)], input=request, capture_output=True, text=True, cwd=str(self.repo),
+                              env=env, timeout=30)
+        self.assertFalse(json.loads(done.stdout)["result"]["isError"], done.stdout + done.stderr)
+
     def test_the_home_folder_is_too_broad(self):
         home = {"HOME": str(self.repo), "USERPROFILE": str(self.repo)}
         c = self.client(env=home)

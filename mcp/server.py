@@ -142,7 +142,11 @@ class Workspace:
 
     @staticmethod
     def _too_broad(path: Path) -> bool:
-        return path == Path(path.anchor) or path == Path.home().resolve()
+        try:
+            home = Path.home().resolve()
+        except (RuntimeError, OSError):  # the host passed no USERPROFILE or HOME, so there is no home to compare with
+            home = None
+        return path == Path(path.anchor) or path == home
 
     def _unbound_target(self, requested: Any) -> Path:
         if isinstance(requested, str) and 0 < len(requested) < 4096 and Path(requested).is_absolute():

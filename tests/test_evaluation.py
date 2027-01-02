@@ -193,7 +193,7 @@ class ProviderFailureTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(evalmod.main([str(config), "--out", str(self.tmp / "out")]), 0)
             self.assertEqual(routemod.main(["--results", str(self.tmp / "out/results.json"), "--out", str(self.tmp / "r")]), 2)
-        saved = json.loads((self.tmp / "out/results.json").read_text())
+        saved = json.loads((self.tmp / "out/results.json").read_text(encoding="utf-8"))
         self.assertIsNone(saved["recommendation"]["cheapest_passing"])
         statuses = {r["id"]: r["eligibility"]["status"] for r in saved["summary"]}
         self.assertEqual(statuses, {"down": "ineligible", "limited": "unknown"})  # a quota problem is not a quality problem

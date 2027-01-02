@@ -288,7 +288,7 @@ class EndToEndTest(unittest.TestCase):
             cfg = self._config(srv.url)
             out = self.tmp / "results"
             self.assertEqual(run_quiet(evalmod.main, [str(cfg), "--out", str(out)]), 0)
-            results = json.loads((out / "results.json").read_text())
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))
             rows = {r["id"]: r for r in results["summary"]}
             self.assertEqual(rows["cheap"]["pass_rate"], 0.5)
             self.assertEqual(rows["strong"]["pass_rate"], 1.0)
@@ -309,8 +309,8 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(claude["output"], GOOD)
             # Secrets never written to disk.
             for name in ("results.json", "summary.md"):
-                self.assertNotIn(SECRET, (out / name).read_text())
-            summary_md = (out / "summary.md").read_text()
+                self.assertNotIn(SECRET, (out / name).read_text(encoding="utf-8"))
+            summary_md = (out / "summary.md").read_text(encoding="utf-8")
             self.assertIn("Cheapest eligible candidate", summary_md)
             # Default eligibility = the classic pass_threshold, so verdicts match meets_threshold.
             self.assertEqual(results["eligibility_rules"], {"min_pass_rate": 0.5})
@@ -387,10 +387,10 @@ class EndToEndTest(unittest.TestCase):
             rdir = self.tmp / "routing"
             self.assertEqual(run_quiet(routemod.main, ["--results", str(out / "results.json"),
                                                        "--out", str(rdir), "--guards", str(guards)]), 0)
-            routing = json.loads((rdir / "routing.json").read_text())
+            routing = json.loads((rdir / "routing.json").read_text(encoding="utf-8"))
             self.assertEqual([c["id"] for c in routing["chain"]], ["cheap", "gem"])  # strong is dominated by gem
             self.assertTrue(any("strong" in n for n in routing["notes"]))
-            yaml_text = (rdir / "litellm.config.yaml").read_text()
+            yaml_text = (rdir / "litellm.config.yaml").read_text(encoding="utf-8")
             self.assertIn('fallbacks: [{"cheap": ["gem"]}]', yaml_text)
             self.assertIn('api_key: "os.environ/MF_TEST_KEY"', yaml_text)
             self.assertNotIn(SECRET, yaml_text + json.dumps(routing))
@@ -408,7 +408,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_retirement_rule_end_to_end(self):
         with MockServer() as srv:
-            cfg = json.loads(self._config(srv.url).read_text())
+            cfg = json.loads(self._config(srv.url).read_text(encoding="utf-8"))
             cfg["candidates"] = cfg["candidates"][:2]
             lc = lambda day: {"retires_on": day, "source": "https://example.com/deprecations", "checked": "2026-12-01"}
             cfg["candidates"][0]["lifecycle"] = lc("2099-01-01")   # strong: far away
@@ -418,7 +418,7 @@ class EndToEndTest(unittest.TestCase):
             path.write_text(json.dumps(cfg))
             out = self.tmp / "retire"
             self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
-            results = json.loads((out / "results.json").read_text())
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))
             rows = {r["id"]: r for r in results["summary"]}
             self.assertEqual(rows["strong"]["lifecycle"]["retires_on"], "2099-01-01")
             self.assertEqual({k: r["eligibility"]["status"] for k, r in rows.items()},
@@ -431,7 +431,7 @@ class EndToEndTest(unittest.TestCase):
             # Re-reading the file dates the rule today, in ranking, routing and the coverage report alike.
             today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             self.assertEqual(core.resolve_rules(results)["judged_on"], today)
-            self.assertIn(f"at least 90 days before retirement (as of {stamped})", (out / "summary.md").read_text())
+            self.assertIn(f"at least 90 days before retirement (as of {stamped})", (out / "summary.md").read_text(encoding="utf-8"))
             # An explicit as_of is kept as given.
             self.assertEqual(evalmod.stamp_retirement_date({"min_days_before_retirement": 1, "as_of": "2026-01-02"},
                                                            "2026-12-16T00:00:00Z")["as_of"], "2026-01-02")
@@ -440,7 +440,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_rate_limited_run(self):
         with MockServer() as srv:
-            cfg = json.loads(self._config(srv.url).read_text())
+            cfg = json.loads(self._config(srv.url).read_text(encoding="utf-8"))
             cfg["candidates"] = cfg["candidates"][:2] + [
                 {"id": "free", "provider": "openai_compatible", "model": "throttled", "base_url": srv.url,
                  "api_key_env": "MF_TEST_KEY", "price_per_million": price(0, 0)}]
@@ -448,7 +448,7 @@ class EndToEndTest(unittest.TestCase):
             path.write_text(json.dumps(cfg))
             out = self.tmp / "throttled"
             self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
-            results = json.loads((out / "results.json").read_text())
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))
             free = {r["id"]: r for r in results["summary"]}["free"]
             self.assertEqual((free["calls"], free["rate_limited"], free["errors"], free["passed"]), (2, 2, 0, 0))
             self.assertIsNone(free["total_cost_usd"])
@@ -458,7 +458,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertNotEqual(results["recommendation"]["cheapest_passing"], "free")
             self.assertEqual({r.get("error_kind") for r in results["records"] if r["candidate"] == "free"},
                              {core.RATE_LIMITED})
-            md = (out / "summary.md").read_text()
+            md = (out / "summary.md").read_text(encoding="utf-8")
             self.assertIn("## Rate limits", md)
             self.assertIn("free (2 of 2 attempts)", md)
             report = core.evidence_report(results)
@@ -468,7 +468,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_errored_attempts_store_a_latency_range(self):
         with MockServer() as srv:
-            cfg = json.loads(self._config(srv.url).read_text())
+            cfg = json.loads(self._config(srv.url).read_text(encoding="utf-8"))
             cfg["candidates"] = cfg["candidates"][:1] + [
                 {"id": "partial", "provider": "openai_compatible", "model": "partial", "base_url": srv.url,
                  "api_key_env": "MF_TEST_KEY", "price_per_million": price(0.1, 0.4)}]
@@ -477,7 +477,7 @@ class EndToEndTest(unittest.TestCase):
             path.write_text(json.dumps(cfg))
             out = self.tmp / "partial"
             self.assertEqual(run_quiet(evalmod.main, [str(path), "--out", str(out)]), 0)
-            results = json.loads((out / "results.json").read_text())
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))
             row = {r["id"]: r for r in results["summary"]}["partial"]
             self.assertEqual(row["errors"], 1)
             ok = [r["latency_ms"] for r in results["records"] if r["candidate"] == "partial" and not r["error"]]
@@ -1098,14 +1098,14 @@ class SensitiveDataTest(unittest.TestCase):
             res = Path(tempfile.mkdtemp())
             self.assertEqual(run_quiet(evalmod.main, [str(personal), "--allow-personal-data",
                                                       "--out", str(res)]), 0)
-            data = json.loads((res / "results.json").read_text())
+            data = json.loads((res / "results.json").read_text(encoding="utf-8"))
             self.assertTrue(data["data_protection"]["personal_data_allowed"])
             self.assertFalse(data["data_protection"]["outputs_saved"])
             self.assertNotIn("output", data["records"][0])
-            files = (res / "results.json").read_text() + (res / "summary.md").read_text()
+            files = (res / "results.json").read_text(encoding="utf-8") + (res / "summary.md").read_text(encoding="utf-8")
             for value in PERSONAL_VALUES:
                 self.assertNotIn(value, files)
-            self.assertIn("## Data protection", (res / "summary.md").read_text())
+            self.assertIn("## Data protection", (res / "summary.md").read_text(encoding="utf-8"))
 
     def test_router_policy(self):
         os.environ["MF_TEST_KEY"] = SECRET
@@ -1167,7 +1167,7 @@ class PackagingTest(unittest.TestCase):
 
     def test_skill_frontmatter(self):
         for skill in sorted(p for p in SKILLS.iterdir() if p.is_dir()):
-            text = (skill / "SKILL.md").read_text()
+            text = (skill / "SKILL.md").read_text(encoding="utf-8")
             front = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
             self.assertIsNotNone(front, skill)
             self.assertRegex(front.group(1), rf"(?m)^name: {skill.name}$")
@@ -1179,24 +1179,24 @@ class PackagingTest(unittest.TestCase):
         # A skill missing from these files is invisible to Codex, Gemini CLI or README readers.
         names = sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
         for doc in ("AGENTS.md", "GEMINI.md", "README.md", "PRIVACY.md", "DATA-PROTECTION.md"):
-            text = (ROOT / doc).read_text()
+            text = (ROOT / doc).read_text(encoding="utf-8")
             for name in names:
                 self.assertIn(name, text, f"{name} missing from {doc}")
         for doc in ("AGENTS.md", "GEMINI.md"):
             for name in names:
-                self.assertIn(f"skills/{name}/SKILL.md", (ROOT / doc).read_text(), f"{name} link missing from {doc}")
+                self.assertIn(f"skills/{name}/SKILL.md", (ROOT / doc).read_text(encoding="utf-8"), f"{name} link missing from {doc}")
 
     def test_manifests_consistent(self):
         versions = set()
         for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
                     "gemini-extension.json", "plugin.json"):
-            data = json.loads((ROOT / rel).read_text())
+            data = json.loads((ROOT / rel).read_text(encoding="utf-8"))
             self.assertEqual(data["name"], "model-finder", rel)
             versions.add(data["version"])
         self.assertEqual(len(versions), 1, f"version mismatch: {versions}")
         for rel in (".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json",
                     ".agents/plugins/marketplace.json"):
-            self.assertEqual(json.loads((ROOT / rel).read_text())["plugins"][0]["name"], "model-finder")
+            self.assertEqual(json.loads((ROOT / rel).read_text(encoding="utf-8"))["plugins"][0]["name"], "model-finder")
 
 
 class ReviewFixesTest(unittest.TestCase):

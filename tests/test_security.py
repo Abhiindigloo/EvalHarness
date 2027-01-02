@@ -76,7 +76,7 @@ class LocalOnlyTest(ServerCase):
         self.assertEqual(len(replies), len(tool_calls) + 1)
         for reply in list(replies.values())[1:]:
             self.assertFalse(reply["isError"], reply)
-        return [json.loads(line) for line in log.read_text().splitlines()]
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
     def test_no_tool_opens_a_connection_starts_a_process_or_writes_a_file(self):
         self.assertEqual(self.watched(list(calls().items())), [])
@@ -91,7 +91,7 @@ class LocalOnlyTest(ServerCase):
                           "subprocess.run([sys.executable, '-c', ''])\nopen('made.txt', 'w').close()\n")
         subprocess.run([sys.executable, "-I", "-c", WATCHED_SERVER, str(log), str(script)], cwd=str(self.tmp), check=True,
                        timeout=30, env=without_coverage())
-        events = {json.loads(line)[0] for line in log.read_text().splitlines()}
+        events = {json.loads(line)[0] for line in log.read_text(encoding="utf-8").splitlines()}
         self.assertLessEqual({"socket.connect", "subprocess.Popen", "open"}, events)
 
     def test_the_only_process_is_the_regex_probe_and_it_is_local(self):
@@ -224,9 +224,9 @@ class HostileRepositoryTest(ServerCase):
         names = (".env", ".env.production", "credentials.json", "aws-credentials.yml", "client_secret.json", "secrets.toml",
                  "service-account.json", "api_token.json", ".npmrc", ".pypirc", "id_rsa", "server.key", "cert.pem")
         for name in names:
-            self.write(f"evals/{name}", '{"input": "private text", "model": "gpt-4o-private"}')
+            self.write(f"evals/{name}", '{"input": "hidden text", "model": "gpt-4o-hidden"}')
         for result in (self.audit(), self.drafts()):
-            self.assertNotIn("private", json.dumps(result))
+            self.assertNotIn("hidden", json.dumps(result))
             self.assertGreaterEqual(result["structuredContent"]["skipped"]["skipped_secret_like"], len(names))
 
     def test_examples_with_personal_data_or_keys_are_dropped_and_only_counted(self):
@@ -298,7 +298,7 @@ class KeyLeakTest(ServerCase):
         self.assertGreaterEqual(len(files), 6)
         for path in files:
             self.assertNotIn(KEY, path.read_text(encoding="utf-8"), path.name)
-        record = json.loads((out / "results.json").read_text())["records"][0]
+        record = json.loads((out / "results.json").read_text(encoding="utf-8"))["records"][0]
         self.assertTrue(record["passed"])
         self.assertIn("[redacted]", record["output"])
 
