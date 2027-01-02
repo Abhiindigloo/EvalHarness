@@ -20,8 +20,11 @@ Open a project in Claude Code and ask:
 | `route-models` | Build cheapest-first routing with quality checks |
 | `size-local-model` | Estimate memory for a local model |
 | `migrate-model` | Plan a move off a retiring model |
+| `compare-runs` | See what got worse or better after a change |
+| `fix-failures` | Find out why examples fail and what to fix |
+| `guard-quality` | Add a CI check that stops a change that breaks examples |
 
-A local MCP server adds eleven read-only tools for the same work.
+A local MCP server adds thirteen read-only tools for the same work.
 
 ## What runs, and what is sent
 

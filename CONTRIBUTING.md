@@ -16,7 +16,7 @@ By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## What the project is
 
-Model Finder is a local MCP server plus five Agent Skills. Its tools are
+Model Finder is a local MCP server plus eight Agent Skills. Its tools are
 read-only: they never call model providers, never read API keys and never write
 files. The separate `eval_models.py` script and the generated router do call
 providers, with the user's own keys, when the user runs them.

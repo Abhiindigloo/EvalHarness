@@ -17,16 +17,20 @@ sys.path.insert(0, str(ROOT / "skills/eval-models/scripts"))
 import mf_core  # noqa: E402
 
 SKILL_FILES = (
+    "skills/compare-runs/SKILL.md",
     "skills/eval-models/SKILL.md",
     "skills/eval-models/assets/example-config.json",
     "skills/eval-models/references/config-schema.md",
     "skills/eval-models/scripts/eval_models.py",
     "skills/eval-models/scripts/mf_core.py",
     "skills/eval-models/scripts/repo_scan.py",
+    "skills/eval-models/scripts/run_analysis.py",
     "skills/find-model/SKILL.md",
     "skills/find-model/references/analytics.md",
     "skills/find-model/references/coding-tasks.md",
     "skills/find-model/references/selection-rubric.md",
+    "skills/fix-failures/SKILL.md",
+    "skills/guard-quality/SKILL.md",
     "skills/migrate-model/SKILL.md",
     "skills/route-models/SKILL.md",
     "skills/route-models/assets/router.py",

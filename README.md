@@ -41,7 +41,7 @@
 <!-- mcp-name: co.indigloo/model-finder -->
 
 > [!NOTE]
-> **Runs locally.** Model Finder is a set of five Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
+> **Runs locally.** Model Finder is a set of eight Agent Skills plus a local MCP server (`mcp/server.py`, Python 3.9+ standard library, no dependencies). The server makes no network calls, needs no API keys, never writes files and never sends anything to Indigloo. Only the eval script and the router it generates call model providers, with your own keys, when you run them.
 
 ## Demo
 
@@ -111,6 +111,9 @@ flowchart LR
 | `route-models` | Builds a cheapest-first routing setup: a standalone router with quality guards plus a LiteLLM config. |
 | `size-local-model` | Estimates memory for weights and KV cache and compares it with your hardware. |
 | `migrate-model` | Plans a move off a retiring model: finds where it's used, tests replacements on your examples with a retirement-window rule, and plans the switch. |
+| `compare-runs` | Shows which examples got worse or better between two eval runs, and the change in cost and latency. |
+| `fix-failures` | Finds out why examples fail and whether to fix the check, the prompt, a setting or the model. |
+| `guard-quality` | Prepares a CI check that fails when a prompt or model change breaks examples that passed before. |
 
 Advisory only: nothing is deployed, your active model is never changed, and data goes only to providers you configure and approve. Personal data and secrets are blocked before sending by default; see [DATA-PROTECTION.md](https://github.com/Abhiindigloo/EvalHarness/blob/main/DATA-PROTECTION.md) for how this maps to India's DPDP Act.
 
@@ -131,6 +134,8 @@ Advisory only: nothing is deployed, your active model is never changed, and data
 
 ## What's new in 1.4.1
 
+- **Did my change break anything?** `modelfinder_compare_runs` compares two eval runs and lists the examples that got worse, and `modelfinder_explain_failures` says why examples fail. Three new skills use them: `compare-runs`, `fix-failures` and `guard-quality` (a CI check).
+- **Scans the right project**: a scan sent before the app had named its folder could fail or read another folder. It now waits.
 - **Harder to break**: a malformed, deeply nested or oversized message can no longer end the server, and neither a named pipe nor an unreadable file in a repository can stop a scan.
 - **Safer with unknown repositories**: file names and draft text cannot pose as headings or instructions in a report.
 - **Clearer routing**: an explicit chain tells you which of its models are ineligible or retired, and why.
@@ -232,7 +237,7 @@ Codex, Copilot CLI and Cursor start the server as `./mcp/server.py`, which relie
 
 ## MCP tools
 
-Eleven read-only tools, so the same features work as tools in every supported IDE:
+Thirteen read-only tools, so the same features work as tools in every supported IDE:
 
 | Tool | What it does |
 |---|---|
@@ -241,6 +246,8 @@ Eleven read-only tools, so the same features work as tools in every supported ID
 | `modelfinder_create_eval_config` · `modelfinder_validate_eval_config` | Builds and checks an eval config: call count, env var names, unpriced models, guard verdict |
 | `modelfinder_check_output` | Tests a reply against eval checks or routing guards |
 | `modelfinder_evidence_report` | How much evidence backs each result: examples vs repeats vs attempts, gaps, per-tag figures and eligibility reasons |
+| `modelfinder_compare_runs` | Compares two eval runs, or two models in one run: what got worse, what got better, cost and latency |
+| `modelfinder_explain_failures` | Groups failed examples by cause, such as cut-off replies, a failed check or a provider error, with the next step |
 | `modelfinder_rank_eval_results` | Ranks results by cost per passing answer, with the cost/reliability cascade |
 | `modelfinder_generate_routing` | Returns routing.json and a LiteLLM config from eval results |
 | `modelfinder_estimate_cost` | Monthly token cost and cost per accepted result |
@@ -289,13 +296,13 @@ python3 skills/size-local-model/scripts/estimate_memory.py --params-b 8.03 --bit
 python3 -m unittest discover -s tests -v
 ```
 
-End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, and Gemini APIs, and drive the MCP server over stdio; no key or network access is needed. CI runs them on Linux (Python 3.9 to 3.14), Windows and macOS, measures coverage, and installs the built package to run all eleven tools from it. [`evaluations/`](https://github.com/Abhiindigloo/EvalHarness/tree/main/evaluations/) holds a 10-question agent evaluation of the MCP tools.
+End-to-end tests run against a local mock of the OpenAI-compatible, Anthropic, and Gemini APIs, and drive the MCP server over stdio; no key or network access is needed. CI runs them on Linux (Python 3.9 to 3.14), Windows and macOS, measures coverage, and installs the built package to run all thirteen tools from it. [`evaluations/`](https://github.com/Abhiindigloo/EvalHarness/tree/main/evaluations/) holds a 10-question agent evaluation of the MCP tools.
 
 ## Listed on
 
 [![Model Finder MCP server](https://mcprush.com/badge/model-finder-mcp/card.svg)](https://mcprush.com/to/model-finder-mcp?ref=badge)
 
-Also on [Hugging Face Spaces](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (a hosted demo of all eleven tools), in [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b28ec14f200819199bdb6d9a8e13fea) (uses that demo, so it works on sample data, not your repository), [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
+Also on [Hugging Face Spaces](https://huggingface.co/spaces/AGIbuild/model-finder-mcp) (a hosted demo of the eleven tools in 1.4.0), in [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b28ec14f200819199bdb6d9a8e13fea) (uses that demo, so it works on sample data, not your repository), [Product Hunt](https://www.producthunt.com/products/model-finder-mcp) (launched 8 December 2026), [Glama](https://glama.ai/mcp/servers/Abhiindigloo/EvalHarness), [MCPNav](https://mcpnav.net/server/model-finder/), [Socket](https://socket.dev/pypi/package/model-finder-mcp), [PyPI](https://pypi.org/project/model-finder-mcp/) and the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=co.indigloo).
 
 ## Sponsor
 

@@ -13,7 +13,7 @@ Effective date: 24 December 2026. Applies to version 1.4.1 and later.
 
 ## 1. Scope
 
-This policy covers the Model Finder software in this repository wherever it is installed: the five Agent Skills (`find-model`, `eval-models`, `route-models`, `size-local-model`, `migrate-model`), the local MCP server (`mcp/server.py`, also distributed on PyPI as `model-finder-mcp`), and the command-line scripts. It also covers how Indigloo handles what you send us through the project's GitHub repository.
+This policy covers the Model Finder software in this repository wherever it is installed: the eight Agent Skills (`find-model`, `eval-models`, `route-models`, `size-local-model`, `migrate-model`, `compare-runs`, `fix-failures`, `guard-quality`), the local MCP server (`mcp/server.py`, also distributed on PyPI as `model-finder-mcp`), and the command-line scripts. It also covers how Indigloo handles what you send us through the project's GitHub repository.
 
 It does not cover the hosted demo on Hugging Face, which Indigloo operates under its own [privacy policy](https://huggingface.co/spaces/AGIbuild/model-finder-mcp/blob/main/PRIVACY.md). It also does not cover the AI assistant or IDE you use Model Finder in (for example Claude, ChatGPT, Codex, Cursor, Gemini CLI, GitHub Copilot or VS Code), the model providers you choose to call, or the marketplaces and package registries you install it from. Each of those has its own privacy terms.
 

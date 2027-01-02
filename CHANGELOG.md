@@ -2,6 +2,10 @@
 
 ## 1.4.1 (unreleased)
 
+- **New tool, `modelfinder_compare_runs`**: compares two eval runs, or two models in one run, and lists the examples that got worse or better, with the change in cost and latency. Examples are matched by content, so an edited one is set aside rather than compared. When a result is missing, the verdict is `cannot_tell`, never a pass.
+- **New tool, `modelfinder_explain_failures`**: groups failed examples by cause (a failed check, a cut-off reply, a provider error) with a next step, and points out examples that every model fails.
+- **New skills**: `compare-runs`, `fix-failures` and `guard-quality`. The last one prepares a CI check that fails when a change breaks examples that passed before. Both tools also run from a terminal: `run_analysis.py compare` and `run_analysis.py failures`.
+- **Wrong project scanned**: a scan sent before the app had named its project folder used the folder the server was started in, so it failed or could read another project. It now waits for the folder, for up to 3 seconds. In 1.4.0 too.
 - **Personal data scan**: a payment card, Aadhaar number or UPI ID followed by a full stop was missed, so "Card 4111 1111 1111 1111." came back clean. All are now found, also after an abbreviation such as "no.". The same check guards eval runs, example drafts and the router, so **re-scan text that 1.4.0 or earlier reported as clean**. Found by ANG skills.
 - **New in the scan**: GSTIN, checked by its last character, because it contains the holder's PAN and came back clean before. Indian mobile numbers are also found with other spacing, such as `+91 9876 543 210` and `9876-543-210`. **Eval runs now stop on a GSTIN** unless you pass `--allow-personal-data`, as they already do for a PAN.
 - **Cards next to other numbers**: a card followed by its expiry date or CVV (`4111 1111 1111 1111 08/29`), or placed after another number, was missed (checked in 1.3.5 and 1.4.0). It is found now.
@@ -17,8 +21,8 @@
 - **Keys**: a provider reply that repeats the API key has it redacted before results are saved, and a `base_url` error no longer repeats the address.
 - **Retirement evidence**: `lifecycle.source` must be a web address, and a page `checked` in the future is `unknown`. **Check your configs**: a source such as "OpenAI docs" was accepted before. A check older than 90 days is pointed out without changing the verdict.
 - **Explicit routing chains**: the notes name every listed model that is ineligible or unknown, with the reason. A repeated id is refused.
-- **Packaging**: only approved files that git tracks can be packaged. Links at any level, and files containing a key, are refused. `tests/check_package.py` checks both built packages against the source and runs all 11 tools from the installed wheel, on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
-- **Tests**: 225, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
+- **Packaging**: only approved files that git tracks can be packaged. Links at any level, and files containing a key, are refused. `tests/check_package.py` checks both built packages against the source and runs all 13 tools from the installed wheel, on every push and before anything is published. The source archive no longer includes five README files from `docs/`, `evaluations/` and `tools/`.
+- **Tests**: 267, up from 105. CI adds Windows, macOS and Python 3.10 to 3.14, plus a coverage report.
 - **Listings**: `docs/LISTINGS.md` says what to enter in a marketplace form, with the current website and policy addresses.
 - **Release verification**: `docs/RELEASE-VERIFICATION.md` explains how to check a release with PyPI provenance, checksums, the source commit or a rebuild.
 

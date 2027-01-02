@@ -45,7 +45,7 @@ class ClaudeDirectoryTest(unittest.TestCase):
         run = subprocess.run([sys.executable, str(self.out / "mcp/server.py")], capture_output=True, text=True, timeout=60,
                              input="".join(json.dumps(m) + "\n" for m in messages), cwd=self.tmp.name)
         replies = {r["id"]: r["result"] for r in map(json.loads, run.stdout.splitlines()) if "id" in r}
-        self.assertEqual(len(replies[2]["tools"]), 11)
+        self.assertEqual(len(replies[2]["tools"]), 13)
         self.assertFalse(replies[3]["isError"])
 
     def test_readme_names_every_skill(self):
