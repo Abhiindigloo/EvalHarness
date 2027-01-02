@@ -47,7 +47,7 @@ class RetirementEvidenceTest(unittest.TestCase):
             with self.subTest(retires_on=retires_on):
                 self.assertEqual(retirement(retires_on=retires_on)[0], expected)
         self.assertEqual(retirement(days=0, retires_on=AS_OF)[0], "pass")  # retires today, and no notice is asked for
-        self.assertIn("retired 1 days ago", retirement(retires_on="2026-12-14")[1])
+        self.assertIn("retired 1 day ago", retirement(retires_on="2026-12-14")[1])
 
     def test_leap_day_is_counted(self):
         self.assertEqual(retirement(days=2, as_of="2028-02-28", checked="2028-02-28" if day(0) > "2028-02-28" else "2026-12-01",
@@ -72,7 +72,8 @@ class RetirementEvidenceTest(unittest.TestCase):
         self.assertIn("check it again", retirement(checked="2026-09-15")[1])
 
     def test_incomplete_evidence_is_unknown_never_a_pass(self):
-        for broken in ({"source": ""}, {"source": None}, {"checked": None}, {"checked": "yesterday"}, {"retires_on": "2027-02-30"},
+        for broken in ({"source": ""}, {"source": None}, {"source": "the OpenAI docs"}, {"source": "https://"}, {"source": "https://[x"},
+                       {"source": "file:///etc/hosts"}, {"source": "https://example.com/" + "x" * 500}, {"checked": None}, {"checked": "yesterday"}, {"retires_on": "2027-02-30"},
                        {"retires_on": "31/12/2027"}, {"extra": 1}):
             with self.subTest(broken=broken):
                 self.assertEqual(retirement(**broken)[0], "unknown")

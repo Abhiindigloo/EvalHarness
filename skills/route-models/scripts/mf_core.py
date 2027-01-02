@@ -257,7 +257,17 @@ def validate_lifecycle(raw: Any, where: str) -> Optional[Dict[str, str]]:
     if not isinstance(source, str) or not source.strip():
         raise ConfigError(f"{where}: lifecycle needs 'source' (official deprecations URL) as a non-empty string. "
                           "Use lifecycle: null if not verified.")
-    source = source.strip()[:500]
+    source = source.strip()
+    if len(source) > 500:  # cutting it would record a page that does not exist
+        raise ConfigError(f"{where}: lifecycle.source is longer than 500 characters.")
+    try:
+        page = urllib.parse.urlsplit(source)
+        is_page = page.scheme in ("http", "https") and bool(page.hostname) and not re.search(r"\s", source)
+    except ValueError:
+        is_page = False
+    if not is_page:
+        raise ConfigError(f"{where}: lifecycle.source must be the web address of the page that was checked (https://...). "
+                          "Use lifecycle: null if not verified.")
     return {"retires_on": retires.isoformat() if retires else None, "source": source,
             "checked": checked.isoformat()}
 
@@ -814,11 +824,11 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
                 "detail": f"no retirement announced (official page checked {checked}){stale}"}
     retires = datetime.date.fromisoformat(verified["retires_on"])
     days = (retires - today).days
-    need = f"needs at least {minimum_days} days{stale}"
+    need = f"needs at least {_plural(minimum_days, 'day')}{stale}"
     if days < 0:
-        return {"rule": rule, "outcome": "fail", "detail": f"retired {-days} days ago ({retires}), {need}"}
+        return {"rule": rule, "outcome": "fail", "detail": f"retired {_plural(-days, 'day')} ago ({retires}), {need}"}
     outcome = "pass" if days >= minimum_days else "fail"
-    return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({days} days from {today}), {need}"}
+    return {"rule": rule, "outcome": outcome, "detail": f"retires {retires} ({_plural(days, 'day')} from {today}), {need}"}
 
 
 def _latency_range(stored: Any, stat: str) -> Optional[Tuple[float, Optional[float]]]:

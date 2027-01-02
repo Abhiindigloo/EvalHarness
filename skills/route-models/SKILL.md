@@ -33,7 +33,7 @@ python3 scripts/make_routing.py --results model-eval-results/results.json \
     --guards guards.json --out routing
 ```
 
-Options: `--chain id1,id2` to set the order explicitly; `--include-unknown-cost` to append passing candidates whose price is unknown; `--pii-policy block|warn|off` (default `warn`) for prompts containing detected personal data or secrets: `block` never sends them, `warn` sends and reports the categories found, `off` skips the check. Recommend `block` unless the user's application already has consent and controls for that data.
+Options: `--chain id1,id2` to set the order explicitly (a listed model that is ineligible or unknown stays in, and the notes name it with the reason: show those to the user); `--include-unknown-cost` to append passing candidates whose price is unknown; `--pii-policy block|warn|off` (default `warn`) for prompts containing detected personal data or secrets: `block` never sends them, `warn` sends and reports the categories found, `off` skips the check. Recommend `block` unless the user's application already has consent and controls for that data.
 
 Output in `routing/`:
 
