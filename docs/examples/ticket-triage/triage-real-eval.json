@@ -1,0 +1,187 @@
+{
+  "task": "Classify a support ticket as billing, refund, bug or other",
+  "settings": {
+    "max_output_tokens": 50,
+    "timeout_s": 60,
+    "system": "Reply with JSON only: {\"category\": \"billing\" | \"refund\" | \"bug\" | \"other\"}."
+  },
+  "pass_threshold": 0.9,
+  "repeats": 2,
+  "eligibility": {
+    "min_pass_rate": 0.9,
+    "max_p95_ms": 4000
+  },
+  "candidates": [
+    {
+      "id": "haiku-5.5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "price_per_million": {
+        "input": 0.1,
+        "output": 0.5,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "checked": "2027-01-02"
+      }
+    },
+    {
+      "id": "sonnet-5.6",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-6",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "price_per_million": {
+        "input": 2.0,
+        "output": 10.0,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "checked": "2027-01-02"
+      }
+    },
+    {
+      "id": "opus-5.6",
+      "provider": "anthropic",
+      "model": "claude-opus-5-6",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "price_per_million": {
+        "input": 4.0,
+        "output": 20.0,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "checked": "2027-01-02"
+      }
+    }
+  ],
+  "examples": [
+    {
+      "id": "tickets-1",
+      "input": "I was charged twice for the September invoice.",
+      "tags": [
+        "billing"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"billing\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-2",
+      "input": "Please refund my order; the box arrived crushed.",
+      "tags": [
+        "refund"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"refund\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-3",
+      "input": "The mobile app freezes when I open settings.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-5",
+      "input": "Search results are empty for every query since Tuesday.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-8",
+      "input": "Please refund my order; the box arrived crushed.",
+      "tags": [
+        "refund"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"refund\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-9",
+      "input": "How do I change the language of the dashboard?",
+      "tags": [
+        "other"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"other\""
+        }
+      ]
+    },
+    {
+      "id": "tickets-10",
+      "input": "Exported PDF invoices are missing the GST number.",
+      "tags": [
+        "bug"
+      ],
+      "checks": [
+        {
+          "type": "json_keys",
+          "keys": [
+            "category"
+          ]
+        },
+        {
+          "type": "contains",
+          "value": "\"bug\""
+        }
+      ]
+    }
+  ]
+}
