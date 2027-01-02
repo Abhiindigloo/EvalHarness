@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -88,9 +89,12 @@ def walk(root: Path, stats: Dict[str, int],
                 stats["skipped_secret_like"] = stats.get("skipped_secret_like", 0) + 1
                 continue
             try:
-                size = full.stat().st_size
+                info = full.stat()
             except OSError:
                 continue
+            if not stat.S_ISREG(info.st_mode):  # reading a named pipe or a device would block forever
+                continue
+            size = info.st_size
             if size > MAX_FILE_BYTES:
                 stats["skipped_too_large"] = stats.get("skipped_too_large", 0) + 1
                 continue
@@ -102,6 +106,24 @@ def walk(root: Path, stats: Dict[str, int],
                 stats["truncated"] = 1
                 return
             yield full, rel
+
+
+_UNPRINTABLE_RE = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
+
+
+def printable(text: str) -> str:
+    """`text` with line breaks, control characters and text-direction overrides written as escapes (\\n, \\u202e).
+    A file can be given any name, so a name must not be able to start a new line in a report."""
+    return _UNPRINTABLE_RE.sub(lambda m: m.group(0).encode("unicode_escape").decode("ascii"), text)
+
+
+def _load_json(text: str) -> Any:
+    """json.loads, with None for every file that cannot be read as JSON. Besides malformed JSON that is
+    nesting too deep or a number with too many digits, so one such file cannot stop the whole scan."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def read_text(path: Path, stats: Dict[str, int]) -> Optional[str]:
@@ -324,6 +346,7 @@ def audit_models(root: Path) -> Dict[str, Any]:
     scanned = 0
     for path, rel in walk(root, stats, lambda p, _rel: p.suffix.lower() in CODE_EXTS or p.name in MANIFESTS):
         is_manifest = path.name in MANIFESTS
+        rel = printable(rel)
         text = read_text(path, stats)
         if text is None:
             continue
@@ -355,12 +378,10 @@ def audit_models(root: Path) -> Dict[str, Any]:
                     _add(sdks, m.group(1), loc, kind="js import")
         if is_manifest:
             if path.name == "package.json":
-                try:
-                    pkg = json.loads(text)
-                except json.JSONDecodeError:
-                    pkg = {}
+                pkg = _load_json(text)
                 for section in ("dependencies", "devDependencies", "peerDependencies"):
-                    for name in (pkg.get(section) or {}) if isinstance(pkg, dict) else {}:
+                    deps = pkg.get(section) if isinstance(pkg, dict) else None
+                    for name in deps if isinstance(deps, dict) else {}:
                         if isinstance(name, str) and JS_PACKAGES_RE.match(name):
                             _add(sdks, name, f"{rel}:1", kind="dependency")
             else:
@@ -478,7 +499,7 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
         text = text.strip()
         if not text or len(text) > MAX_DRAFT_CHARS:
             return
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
         if digest in seen_hashes:
             return
         seen_hashes.add(digest)
@@ -510,24 +531,18 @@ def extract_examples(root: Path, max_examples: int = 30, offset: int = 0) -> Dic
         if text is None:
             continue
         scanned += 1
+        rel = printable(rel)
         stem = path.name.split(".")[0]
         ext = path.suffix.lower()
         if ext == ".jsonl":
             for lineno, line in enumerate(_file_lines(text), 1):
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                record = _load_json(line)
                 if isinstance(record, dict):
                     inp, ref = _input_of(record)
                     if inp:
                         add(inp, ref, f"{rel}:{lineno}", f"{stem}-{lineno}")
         elif ext == ".json":
-            try:
-                value = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            for index, record in enumerate(_records_from_json(value), 1):
+            for index, record in enumerate(_records_from_json(_load_json(text)), 1):
                 inp, ref = _input_of(record)
                 if inp:
                     add(inp, ref, f"{rel}#{index}", f"{stem}-{index}")

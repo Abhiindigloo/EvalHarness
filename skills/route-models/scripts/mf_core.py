@@ -645,6 +645,7 @@ def results_evidence(results: Dict[str, Any], candidate_id: str) -> Optional[Dic
 ELIGIBILITY_RATE_RULES = ("min_pass_rate", "min_example_pass_rate")
 ELIGIBILITY_LATENCY_RULES = ("max_p95_ms", "max_median_ms")
 RETIREMENT_RULE = "min_days_before_retirement"
+STALE_LIFECYCLE_DAYS = 90  # a retirement page checked longer ago than this is flagged in the reason text
 REQUIRE_KINDS = ("cost", "usage", "latency", "complete")
 ELIGIBILITY_STATUSES = ("eligible", "unknown", "ineligible")
 
@@ -788,7 +789,8 @@ def _example_rate_bounds(ids: List[str], evidence: Dict[str, Any]) -> Tuple[Opti
 def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -> Dict[str, str]:
     """Days from `as_of` (default today, UTC) to the verified retirement date. Closer than the minimum, or
     already past = fail; no verified lifecycle = unknown, never a pass. A verified lifecycle whose
-    `retires_on` is null (official page checked, no retirement announced) passes."""
+    `retires_on` is null (official page checked, no retirement announced) passes. A page "checked" in the
+    future was not checked, so it is unknown. An old check keeps its outcome, and the reason says how old it is."""
     rule = RETIREMENT_RULE
     # Rows of a supplied results.json are not validated when read, so the lifecycle is validated here:
     # a date or "none announced" counts only with the page it came from and the date it was checked.
@@ -800,13 +802,19 @@ def _retirement_check(lifecycle: Any, minimum_days: int, as_of: Optional[str]) -
     if verified is None:
         return {"rule": rule, "outcome": "unknown",
                 "detail": "no verified retirement date (add lifecycle from the provider's deprecations page)"}
+    now = datetime.datetime.now(datetime.timezone.utc).date()
+    checked = datetime.date.fromisoformat(verified["checked"])
+    if (checked - now).days > 1:  # one day of slack: it is already tomorrow east of UTC
+        return {"rule": rule, "outcome": "unknown", "detail": f"lifecycle.checked is in the future ({checked})"}
+    today = datetime.date.fromisoformat(as_of) if as_of else now
+    age = (today - checked).days
+    stale = f"; the page was checked {age} days before {today}, check it again" if age > STALE_LIFECYCLE_DAYS else ""
     if verified["retires_on"] is None:
         return {"rule": rule, "outcome": "pass",
-                "detail": f"no retirement announced (official page checked {verified['checked']})"}
+                "detail": f"no retirement announced (official page checked {checked}){stale}"}
     retires = datetime.date.fromisoformat(verified["retires_on"])
-    today = datetime.date.fromisoformat(as_of) if as_of else datetime.datetime.now(datetime.timezone.utc).date()
     days = (retires - today).days
-    need = f"needs at least {minimum_days} days"
+    need = f"needs at least {minimum_days} days{stale}"
     if days < 0:
         return {"rule": rule, "outcome": "fail", "detail": f"retired {-days} days ago ({retires}), {need}"}
     outcome = "pass" if days >= minimum_days else "fail"
@@ -1508,7 +1516,10 @@ def _call_model(candidate: Candidate, prompt: str, settings: Settings) -> CallRe
                       _int_or_none(u.get("completion_tokens")))
         finish = first.get("finish_reason")
     latency = took * 1000
-    result = CallResult(text=text if isinstance(text, str) else "", usage=usage, latency_ms=latency,
+    text = text if isinstance(text, str) else ""
+    if key:  # a gateway that echoes the request back must not get the key saved in results.json
+        text = text.replace(key, "[redacted]")
+    result = CallResult(text=text, usage=usage, latency_ms=latency,
                         retries=retries, raw_finish=finish if isinstance(finish, str) else None)
     if not usage.known:
         result.notes.append("provider did not report token usage; cost unknown")
