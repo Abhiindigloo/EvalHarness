@@ -171,7 +171,7 @@ def validate_base_url(url: str) -> str:
         raise ConfigError("base_url must not contain credentials.")
     host = parts.hostname or ""
     if not host:
-        raise ConfigError(f"base_url has no host: {url!r}")
+        raise ConfigError("base_url has no host. Write it as https://host/path.")
     if parts.scheme == "https":
         pass
     elif parts.scheme == "http" and _is_loopback(host):
@@ -194,7 +194,7 @@ def validate_base_url(url: str) -> str:
                 stripped = True
                 break
     if not urllib.parse.urlsplit(base).hostname:
-        raise ConfigError(f"base_url has no host: {url!r}")
+        raise ConfigError("base_url has no host. Write it as https://host/path.")
     return base
 
 

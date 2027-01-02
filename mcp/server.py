@@ -1072,10 +1072,18 @@ class Server:
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
+class _ClientGone(Exception):
+    """The client closed its end of stdout: nobody is left to answer."""
+
+
 def _writer(stream: Any) -> Callable[[Any], None]:
     def write(message: Any) -> None:
-        stream.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
-        stream.flush()
+        data = (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            stream.write(data)
+            stream.flush()
+        except OSError:  # BrokenPipeError, or EINVAL on Windows
+            raise _ClientGone from None
     return write
 
 
@@ -1125,6 +1133,8 @@ def _safe_handle(server: "Server", msg: Any) -> Optional[Dict[str, Any]]:
     """server.handle that never raises: one bad message must not end the process for the whole session."""
     try:
         return server.handle(msg)
+    except _ClientGone:
+        raise
     except Exception as exc:
         print(f"model_finder_mcp: internal error handling a message: {type(exc).__name__}", file=sys.stderr)
         if isinstance(msg, dict) and msg.get("method") is not None and "id" in msg:
@@ -1143,7 +1153,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if len(argv) > 1 and argv[1] == "--version":
         print(f"{SERVER_NAME} {SERVER_VERSION}")
         return 0
-    return serve()
+    try:
+        return serve()
+    except KeyboardInterrupt:  # Ctrl-C in the terminal the host runs in
+        return 130
+    except _ClientGone:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # so the flush at exit cannot fail again
+        return 0
 
 
 if __name__ == "__main__":
