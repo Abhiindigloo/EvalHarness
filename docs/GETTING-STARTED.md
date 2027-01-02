@@ -115,7 +115,7 @@ You get `results/summary.md`: a table of pass rate, speed and cost for each mode
 ## Privacy and safety
 
 - The tools inside your editor work **offline**: no network calls, no API keys, no files written.
-- Example drafts leave out anything that looks like personal data (email addresses, Indian mobile numbers, UPI IDs, Aadhaar, PAN, payment card numbers) or secrets (API keys, private keys) **before** you see them.
+- Example drafts leave out anything that looks like personal data (email addresses, Indian mobile numbers, UPI IDs, Aadhaar, PAN, GSTIN, payment card numbers) or secrets (API keys, private keys) **before** you see them.
 - Only the test run and the router call model providers, **with your keys, when you run them**.
 - Nothing is ever sent to Indigloo. Details: [PRIVACY.md](../PRIVACY.md) and [DATA-PROTECTION.md](../DATA-PROTECTION.md).
 

@@ -330,7 +330,13 @@ class SessionTest(ServerCase):
     @unittest.skipIf(os.name == "nt", "Windows has no SIGINT for a child process")
     def test_ctrl_c_ends_the_server_without_a_traceback(self):
         c = self.client()
+        # Python misses a signal that arrives just before it blocks on a read, and only sees it at the next input
+        # or signal. So press Ctrl-C again, as a person would, when the first one has had no effect.
         c.proc.send_signal(signal.SIGINT)
+        try:
+            c.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            c.proc.send_signal(signal.SIGINT)
         self.assertEqual((c.proc.wait(10), c.proc.stderr.read()), (130, b""))
 
 

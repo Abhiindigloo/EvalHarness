@@ -929,7 +929,7 @@ TOOLS: List[Dict[str, Any]] = [
                           caveats={"type": "array"})},
     {"name": "modelfinder_scan_sensitive_data", "title": "Scan text for personal data and secrets",
      "handler": t_scan_sensitive_data, "render": md_scan,
-     "description": "Detect Aadhaar (Verhoeff checked), PAN, payment cards (Luhn checked), email addresses, UPI IDs, "
+     "description": "Detect Aadhaar (Verhoeff checked), PAN, GSTIN, payment cards (Luhn checked), email addresses, UPI IDs, "
                     "Indian mobile numbers and API or private keys in text. Use before sending prompts or eval examples "
                     "to a provider; modelfinder_create_eval_config already runs this on its examples. Read-only and "
                     "local: no network calls, no files written. Returns categories, counts and a clean flag, never the "

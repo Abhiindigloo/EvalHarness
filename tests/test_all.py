@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import string
 import sys
 import tempfile
 import threading
@@ -1077,6 +1078,30 @@ class SensitiveDataTest(unittest.TestCase):
             for text in (f"It is {value}.", f"It is {value}.\nNext line", f"It is {value}. Next", f"It is {value}...",
                          f"It is {value},", f"({value})", f'"{value}"', f"{value}!", f"no.{value} on file"):
                 self.assertEqual(core.detect_sensitive(text), {category: 1}, (category, text.replace(value, "<value>")))
+
+    def test_gstin_is_found_by_its_check_character(self):
+        # A GSTIN contains the holder's PAN, which the PAN pattern cannot see inside the longer code.
+        body = "27ABCPE1234F1Z"
+        valid = [body + c for c in string.digits + string.ascii_uppercase if core.gstin_valid(body + c)]
+        self.assertEqual(len(valid), 1, "exactly one check character is right")
+        gstin = valid[0]
+        for text in (gstin, f"GSTIN {gstin}.", f"GSTIN:{gstin}, PAN on file"):
+            self.assertEqual(core.detect_sensitive(text), {"gstin": 1}, text)
+        self.assertEqual(core.detect_sensitive(f"{gstin} and ABCPE1234F"), {"gstin": 1, "pan": 1})
+        swapped = gstin.replace("1234", "1243")
+        for text in (body + ("A" if gstin[-1] != "A" else "B"), swapped, "X" + gstin, gstin + "9"):
+            self.assertEqual(core.detect_sensitive(text), {}, text)
+        self.assertEqual(core.split_findings({"gstin": 1}), ({"gstin": 1}, 0), "counts as personal data")
+
+    def test_indian_mobile_groupings(self):
+        for number in ("9876543210", "98765 43210", "98765-43210", "098765 43210", "+919876543210", "+91 98765 43210",
+                       "+91-98765-43210", "91 98765 43210", "+91 9876 543 210", "+91 987 654 3210", "0091 98765 43210",
+                       "9876-543-210"):
+            for text in (number, f"Call {number}.", f"({number})"):
+                self.assertEqual(core.detect_sensitive(text), {"indian_mobile": 1}, text)
+        for text in ("650-253-0000", "+1 650-253-0000", "7200 100 200", "scores 6 7 8 9 10 11 12", "9-12-2026 to 9-15-2026",
+                     "order 1234567890", "+91 12345 67890"):
+            self.assertEqual(core.detect_sensitive(text), {}, text)
 
     def test_decimal_numbers_are_not_identifiers(self):
         compact_card = "4111111111111111"

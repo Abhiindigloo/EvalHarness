@@ -1199,7 +1199,7 @@ def run_checks(text: str, checks: List[Dict[str, Any]]) -> List[str]:
 # so the guard itself cannot leak what it finds. Pattern matching is a
 # safeguard, not a guarantee: names, addresses and free-text personal details
 # are not detected, and some matches may be false positives.
-PERSONAL_CATEGORIES = ("aadhaar", "pan", "payment_card", "email", "upi_id", "indian_mobile")
+PERSONAL_CATEGORIES = ("aadhaar", "pan", "gstin", "payment_card", "email", "upi_id", "indian_mobile")
 SECRET_CATEGORY = "secret"
 MAX_SCAN_CHARS = 1_000_000
 
@@ -1218,9 +1218,14 @@ _NUMBER_END = r"(?!\.?\d)"
 _CARD_RE = re.compile(_NUMBER_START + r"\d(?:[ -]?\d){12,18}" + _NUMBER_END)
 _AADHAAR_RE = re.compile(_NUMBER_START + r"[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}" + _NUMBER_END)
 _PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b")
+_GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _UPI_RE = re.compile(r"(?<![\w.@-])[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}(?![\w@]|[.-]\w)")
-_MOBILE_RE = re.compile(r"(?<![\d+])(?:\+91[ -]?|91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)")
+# After +91 or 0091 the digits may be grouped in any way. Without it only groupings that are typical of an Indian
+# mobile count, so that US numbers (650-253-0000), prices and lists of numbers are left alone.
+_MOBILE_RE = re.compile(r"(?<![\d+])(?:(?:\+91|0091)[ -]?[6-9](?:[ -]?\d){9}"
+                        r"|(?:91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}"
+                        r"|[6-9]\d{3}-\d{3}-\d{3})(?!\d)")
 
 # Verhoeff checksum tables (used by Aadhaar).
 _V_D = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
@@ -1239,6 +1244,17 @@ def verhoeff_valid(digits: str) -> bool:
     for i, ch in enumerate(reversed(digits)):
         check = _V_D[check][_V_P[i % 8][int(ch)]]
     return check == 0
+
+
+_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def gstin_valid(code: str) -> bool:
+    """Whether the last character of a 15-character GSTIN is the right check character (modulo 36)."""
+    total = 0
+    for i, ch in enumerate(code[:14]):
+        total += sum(divmod(_GSTIN_CHARS.index(ch) * (1 + i % 2), 36))
+    return _GSTIN_CHARS[-total % 36] == code[14]
 
 
 def luhn_valid(digits: str) -> bool:
@@ -1279,6 +1295,7 @@ def detect_sensitive(text: str) -> Dict[str, int]:
         take(pattern, SECRET_CATEGORY)
     take(_CARD_RE, "payment_card", lambda d: 13 <= len(d) <= 19 and len(set(d)) > 1 and luhn_valid(d))
     take(_AADHAAR_RE, "aadhaar", lambda d: len(d) == 12 and verhoeff_valid(d))
+    take(_GSTIN_RE, "gstin", gstin_valid)
     take(_PAN_RE, "pan")
     take(_EMAIL_RE, "email")
     take(_UPI_RE, "upi_id")
